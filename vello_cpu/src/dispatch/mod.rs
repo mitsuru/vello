@@ -269,42 +269,85 @@ fn render_filter_layers_parallel(
 ) {
     use rayon::prelude::*;
 
-    let ids = &recorder.filter_layers;
-
-    // A filter can only sample descendants, including those inside regular layers.
-    // Only reorder the offscreen work. The recorded nodes retain painter's order.
-    let depth = |&id: &u32| recorder.layers[id as usize].depth;
-    let mut sorted;
-    let order = if ids.is_sorted_by_key(depth) {
-        ids
-    } else {
-        sorted = ids.clone();
-        sorted.sort_unstable_by_key(depth);
-        &sorted
-    };
     let mut results = alloc::vec::Vec::new();
-    for group in order.chunk_by(|a, b| depth(a) == depth(b)).rev() {
-        if let &[id] = group {
-            if let Some(pixmap) = render(id, ctx, bucketer, scratch) {
-                ctx.set_layer(id as usize, pixmap);
+    for_each_filter_group(
+        &recorder.filter_layers,
+        &recorder.layers,
+        recorder.max_layer_depth,
+        |group| {
+            if let &[id] = group {
+                if let Some(pixmap) = render(id, ctx, bucketer, scratch) {
+                    ctx.set_layer(id as usize, pixmap);
+                }
+                return;
             }
-            continue;
+            group
+                .par_iter()
+                .map_init(
+                    || {
+                        let mut scratch = ScratchBuffer::new();
+                        scratch.parallel = true;
+                        (CommandBucketer::from_wh(0, 0), scratch)
+                    },
+                    |(bucketer, scratch), &id| render(id, ctx, bucketer, scratch),
+                )
+                .collect_into_vec(&mut results);
+            for (&id, result) in group.iter().zip(results.drain(..)) {
+                if let Some(pixmap) = result {
+                    ctx.set_layer(id as usize, pixmap);
+                }
+            }
+        },
+    );
+}
+
+// Only reorder offscreen work. Compositing still follows the recorded nodes.
+#[cfg(feature = "multithreading")]
+fn for_each_filter_group(
+    ids: &[u32],
+    layers: &[vello_common::record::RecordedLayer],
+    max_depth: usize,
+    mut visit: impl FnMut(&[u32]),
+) {
+    let layer = |&id: &u32| &layers[id as usize];
+    let mut previous = 0;
+    if ids.iter().all(|id| {
+        let current = layer(id);
+        let ordered = current.depth >= previous;
+        previous = current.depth;
+        ordered && !current.bbox.is_empty()
+    }) {
+        for group in ids.chunk_by(|a, b| layer(a).depth == layer(b).depth).rev() {
+            visit(group);
         }
-        group
-            .par_iter()
-            .map_init(
-                || {
-                    let mut scratch = ScratchBuffer::new();
-                    scratch.parallel = true;
-                    (CommandBucketer::from_wh(0, 0), scratch)
-                },
-                |(bucketer, scratch), &id| render(id, ctx, bucketer, scratch),
-            )
-            .collect_into_vec(&mut results);
-        for (&id, result) in group.iter().zip(results.drain(..)) {
-            if let Some(pixmap) = result {
-                ctx.set_layer(id as usize, pixmap);
-            }
+        return;
+    }
+
+    let visible = || ids.iter().filter(|id| !layer(id).bbox.is_empty());
+    let mut offsets = alloc::vec![0_usize; max_depth + 1];
+    for id in visible() {
+        offsets[layer(id).depth] += 1;
+    }
+    let mut end = 0;
+    for count in &mut offsets {
+        end += *count;
+        *count = end;
+    }
+    if end == 0 {
+        return;
+    }
+
+    // Filling backwards turns each exclusive end into the start of its group.
+    let mut sorted = alloc::vec![0; end];
+    for id in visible().rev() {
+        let offset = &mut offsets[layer(id).depth];
+        *offset -= 1;
+        sorted[*offset] = *id;
+    }
+    for start in offsets.into_iter().rev() {
+        if start < end {
+            visit(&sorted[start..end]);
+            end = start;
         }
     }
 }
@@ -335,6 +378,36 @@ mod tests {
     use vello_common::record::LayerProps;
 
     #[test]
+    fn filter_groups_skip_empty_layers_and_depths() {
+        let mut recorder = CommandRecorder::<RecordedFill>::new(32, 32);
+        for _ in 0..4 {
+            recorder.push_layer(
+                LayerProps {
+                    blend_mode: BlendMode::default(),
+                    opacity: 1.0,
+                    mask: None,
+                    clip_path: None,
+                },
+                None,
+            );
+        }
+        for _ in 0..4 {
+            recorder.pop_layer();
+        }
+        let mut groups = alloc::vec::Vec::new();
+        let mut collect = |layers: &[vello_common::record::RecordedLayer]| {
+            for_each_filter_group(&[0, 1, 2, 3], layers, 4, |group| {
+                groups.push(group.to_vec());
+            });
+        };
+        collect(&recorder.layers);
+        recorder.layers[0].bbox = RectU16::new(0, 0, 1, 1);
+        recorder.layers[3].bbox = RectU16::new(0, 0, 1, 1);
+        collect(&recorder.layers);
+        assert_eq!(groups, [[3], [0]]);
+    }
+
+    #[test]
     fn nested_filters_are_ready_before_their_parents() {
         let mut recorder = CommandRecorder::<RecordedFill>::new(32, 32);
         let props = || LayerProps {
@@ -356,6 +429,9 @@ mod tests {
             recorder.pop_layer();
             recorder.pop_layer();
             recorder.pop_layer();
+        }
+        for layer in &mut recorder.layers {
+            layer.bbox = RectU16::new(0, 0, 1, 1);
         }
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(2)
