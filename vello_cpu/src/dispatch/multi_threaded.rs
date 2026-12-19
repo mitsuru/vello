@@ -7,12 +7,10 @@ use crate::coarse::depth::DepthBuffer;
 use crate::dispatch::Dispatcher;
 use crate::dispatch::multi_threaded::cost::{COST_THRESHOLD, estimate_render_task_cost};
 use crate::dispatch::multi_threaded::worker::Worker;
-use crate::filter::context::FilterContext;
-use crate::fine::{Fine, FineKernel, FineRenderParams, FineResources, rasterize_region};
+use crate::fine::{Fine, FineKernel, rasterize_region};
 use crate::kurbo::{Affine, BezPath, PathEl, Rect, Stroke};
 use crate::peniko::{BlendMode, Fill};
 use crate::record::RecordedFill;
-use crate::region::Regions;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -24,17 +22,18 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Barrier, Mutex};
 use thread_local::ThreadLocal;
-use vello_common::clip::{ClipContext, ClipNesting, ClipShape};
+use vello_common::clip::ClipShape;
 use vello_common::encode::EncodedPaint;
 use vello_common::fearless_simd::{Level, Simd, dispatch};
 use vello_common::filter::FilterData;
-use vello_common::geometry::RectU16;
+use vello_common::geometry::{RectU16, SizeU16};
 use vello_common::mask::OwnedMask;
-use vello_common::paint::{ImageResolver, PaintHandle, PremulColor};
+use vello_common::paint::{ImageResolver, PaintHandle};
 use vello_common::pixmap::PixmapMut;
 use vello_common::record::{CommandRecorder, LayerClip, LayerProps, PoppedLayer};
 use vello_common::strip::Strip;
-use vello_common::strip_generator::{GenerationMode, StripGenerator, StripStorage};
+use vello_common::strip_generator::{GenerationMode, StripStorage};
+use vello_common::viewport::ViewportState;
 
 mod cost;
 mod worker;
@@ -55,7 +54,7 @@ type RecordedCommandReceiver = ordered_channel::Receiver<RecordedCommandTask>;
 /// a bit better.
 pub(crate) struct MultiThreadedDispatcher {
     bucketer: Mutex<CommandBucketer>,
-    clip_context: ClipContext,
+    viewport: ViewportState,
     recorder: CommandRecorder<RecordedFill>,
     strip_storage: StripStorage,
     /// The thread pool that is used for dispatching tasks.
@@ -102,13 +101,12 @@ pub(crate) struct MultiThreadedDispatcher {
     task_idx: u32,
     /// The number of threads active in the thread pool.
     num_threads: u16,
-    /// The strip generator for the main thread, used for clip path rasterization.
-    strip_generator: StripGenerator,
     level: Level,
     flushed: bool,
     // So that we can reuse memory allocations across different runs.
     allocations: Allocations,
-    clip_nesting: ClipNesting,
+    /// The recorder can lag behind the viewport while workers are generating strips.
+    layer_stack: Vec<PoppedLayer>,
 }
 
 impl MultiThreadedDispatcher {
@@ -146,16 +144,15 @@ impl MultiThreadedDispatcher {
             task_idx,
             flushed,
             workers,
-            clip_context: ClipContext::new(),
+            viewport: ViewportState::new(width, height, level),
             recorder: CommandRecorder::new(width, height),
             task_sender: None,
             recorded_command_receiver: None,
-            strip_generator: StripGenerator::new(width, height, level),
             strip_storage: StripStorage::new(GenerationMode::Append),
             level,
             alpha_storage,
             num_threads,
-            clip_nesting: ClipNesting::default(),
+            layer_stack: Vec::new(),
         }
     }
 
@@ -264,7 +261,7 @@ impl MultiThreadedDispatcher {
         let allocation_group =
             std::mem::replace(&mut self.allocation_group, self.allocations.get());
         let task_sender = self.task_sender.as_mut().unwrap();
-        let clip_path = self.clip_context.get().map(|c| OwnedClip {
+        let clip_path = self.viewport.clip().map(|c| OwnedClip {
             strips: c.path.strips.into(),
             alphas: c.path.alphas.into(),
             bbox: c.path.bbox,
@@ -272,6 +269,7 @@ impl MultiThreadedDispatcher {
         });
         let task = RenderTask {
             idx: task_idx,
+            viewport: SizeU16::from_wh(self.viewport.width(), self.viewport.height()),
             clip_path,
             allocation_group,
         };
@@ -337,6 +335,7 @@ impl MultiThreadedDispatcher {
                                 self.recorder.push_draw(draw, strips);
                             }
                             RecordedCommand::PushLayer {
+                                filter_data,
                                 thread_id,
                                 clip_path,
                                 clip_bbox,
@@ -363,15 +362,12 @@ impl MultiThreadedDispatcher {
                                         mask,
                                         clip_path,
                                     },
-                                    None,
+                                    filter_data.map(|data| *data),
                                 );
                             }
-                            RecordedCommand::PopLayer => match self.recorder.pop_layer() {
-                                PoppedLayer::Regular => {}
-                                PoppedLayer::Filter => {
-                                    unreachable!("filters are not supported by MT")
-                                }
-                            },
+                            RecordedCommand::PopLayer => {
+                                self.recorder.pop_layer();
+                            }
                         }
                     }
 
@@ -388,7 +384,7 @@ impl MultiThreadedDispatcher {
     fn rasterize_with<S: Simd, F: FineKernel<S>>(
         &self,
         simd: S,
-        mut target: PixmapMut<'_>,
+        target: PixmapMut<'_>,
         scene_width: u16,
         scene_height: u16,
         settings: RasterizerSettings,
@@ -396,63 +392,46 @@ impl MultiThreadedDispatcher {
         image_resolver: &dyn ImageResolver,
     ) {
         let mut bucketer = self.bucketer.lock().unwrap();
-        let filters = FilterContext::new(0);
-        bucketer.reset(RectU16::new(0, 0, scene_width, scene_height));
-        let target_init = settings.target_init.map(PremulColor::from_alpha_color);
-        bucketer.bucket_commands(
-            &self.recorder.nodes,
-            &self.recorder.draws,
-            &self.recorder.layers,
-            &self.strip_storage.strips,
-            encoded_paints,
-            &filters,
-        );
-
         let alpha_slots = self.alpha_storage.take();
-        {
-            let alpha_buffers = alpha_slots.iter().map(Vec::as_slice).collect::<Vec<_>>();
-            let resources = FineResources {
-                alpha_buffers: &alpha_buffers,
-                encoded_paints,
-                filter_paints: &bucketer.filter_paints,
-                image_resolver,
-            };
-            let params = FineRenderParams {
-                scene_size: (scene_width, scene_height),
-                target_offset: settings.offset,
-            };
+        let alpha_buffers = alpha_slots.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        super::rasterize_scene::<S, F>(
+            &self.recorder,
+            &mut bucketer,
+            &self.strip_storage.strips,
+            &alpha_buffers,
+            target,
+            scene_width,
+            scene_height,
+            settings,
+            encoded_paints,
+            image_resolver,
+            |bucketer, resources, regions, target_init, root_is_blend_target| {
+                let fines = ThreadLocal::new();
+                self.thread_pool.install(|| {
+                    regions.update_par(|region| {
+                        let mut fine = fines
+                            .get_or(|| {
+                                RefCell::new((
+                                    Fine::<S, F>::new(simd, bucketer.width()),
+                                    DepthBuffer::new(bucketer.width()),
+                                ))
+                            })
+                            .borrow_mut();
+                        let (fine, depth) = &mut *fine;
 
-            let mut regions = Regions::new(
-                &mut target,
-                params.scene_size,
-                params.target_offset,
-                bucketer.rows().len(),
-            );
-            let fines = ThreadLocal::new();
-            self.thread_pool.install(|| {
-                regions.update_par(|region| {
-                    let mut fine = fines
-                        .get_or(|| {
-                            RefCell::new((
-                                Fine::<S, F>::new(simd, bucketer.width()),
-                                DepthBuffer::new(bucketer.width()),
-                            ))
-                        })
-                        .borrow_mut();
-                    let (fine, depth) = &mut *fine;
-
-                    rasterize_region::<S, F>(
-                        fine,
-                        depth,
-                        region,
-                        &bucketer,
-                        resources,
-                        target_init,
-                        self.recorder.root_is_blend_target,
-                    );
+                        rasterize_region::<S, F>(
+                            fine,
+                            depth,
+                            region,
+                            bucketer,
+                            resources,
+                            target_init,
+                            root_is_blend_target,
+                        );
+                    });
                 });
-            });
-        }
+            },
+        );
 
         self.alpha_storage.init(alpha_slots);
     }
@@ -460,7 +439,7 @@ impl MultiThreadedDispatcher {
 
 impl Dispatcher for MultiThreadedDispatcher {
     fn has_layers(&self) -> bool {
-        self.clip_nesting.has_layers()
+        !self.layer_stack.is_empty()
     }
 
     fn fill_path(
@@ -483,7 +462,7 @@ impl Dispatcher for MultiThreadedDispatcher {
             fill_rule,
             blend_mode,
             aliasing_threshold,
-            mask,
+            mask: self.shift_mask(mask),
         });
     }
 
@@ -507,7 +486,7 @@ impl Dispatcher for MultiThreadedDispatcher {
             stroke: stroke.clone(),
             blend_mode,
             aliasing_threshold,
-            mask,
+            mask: self.shift_mask(mask),
         });
     }
 
@@ -522,7 +501,7 @@ impl Dispatcher for MultiThreadedDispatcher {
             rect: *rect,
             paint,
             blend_mode,
-            mask,
+            mask: self.shift_mask(mask),
         });
     }
 
@@ -537,13 +516,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         mask: Option<OwnedMask>,
         filter_data: Option<FilterData>,
     ) {
-        // TODO: Implement filter support in multi-threaded dispatcher.
-        // The single-threaded dispatcher has full filter support, but multi-threaded needs
-        // additional infrastructure for cross-thread layer coordination.
-        if filter_data.is_some() {
-            unimplemented!("Filter effects are not yet supported in multi-threaded rendering");
-        }
-
+        let source_padding = filter_data.as_ref().map(|data| data.source_padding);
         let clip_path = clip_path.map(|c| {
             let start = self.allocation_group.path.len() as u32;
             self.allocation_group.path.extend(c);
@@ -553,18 +526,30 @@ impl Dispatcher for MultiThreadedDispatcher {
         });
 
         self.register_task(RenderTaskType::PushLayer {
+            filter_data: filter_data.map(Box::new),
             clip_path,
             blend_mode,
             opacity,
-            mask,
+            mask: self.shift_mask(mask),
             fill_rule,
             aliasing_threshold,
         });
-        self.clip_nesting.push_layer();
+        if source_padding.is_some() {
+            // The layer clip belongs to the parent viewport, even for a filter.
+            self.flush_tasks();
+            self.layer_stack.push(PoppedLayer::Filter);
+        } else {
+            self.layer_stack.push(PoppedLayer::Regular);
+        }
+        self.viewport.push_layer_state(source_padding);
     }
 
     fn pop_layer(&mut self) {
-        self.clip_nesting.pop_layer();
+        let layer = self.layer_stack.pop().expect("layer stack underflow");
+        if layer == PoppedLayer::Filter {
+            self.flush_tasks();
+        }
+        self.viewport.pop_layer(layer);
         self.register_task(RenderTaskType::PopLayer);
     }
 
@@ -572,16 +557,15 @@ impl Dispatcher for MultiThreadedDispatcher {
         self.flush();
 
         // Bucketer will be reset lazily during rasterization with the active viewport.
-        self.clip_context.reset();
+        self.viewport.reset(width, height);
         self.recorder.reset(width, height);
         self.strip_storage.clear();
         self.allocation_group.clear();
         self.batch_cost = 0.0;
         self.task_idx = 0;
-        self.clip_nesting.reset();
+        self.layer_stack.clear();
         self.task_sender = None;
         self.recorded_command_receiver = None;
-        self.strip_generator.reset(width, height);
         self.alpha_storage.with_inner(|alphas| {
             for alpha in alphas {
                 alpha.clear();
@@ -688,27 +672,18 @@ impl Dispatcher for MultiThreadedDispatcher {
         aliasing_threshold: Option<u8>,
     ) {
         self.flush_tasks();
-        self.clip_nesting.push_clip();
-        self.clip_context.push_clip_path(
-            path.iter(),
-            &mut self.strip_generator,
-            fill_rule,
-            transform,
-            aliasing_threshold,
-        );
+        self.viewport
+            .push_clip_path(path, fill_rule, transform, aliasing_threshold);
     }
 
     fn push_clip_rect(&mut self, rect: &Rect) {
         self.flush_tasks();
-        self.clip_nesting.push_clip();
-        self.clip_context
-            .push_clip_rect(rect, &mut self.strip_generator);
+        self.viewport.push_clip_rect(rect);
     }
 
     fn pop_clip(&mut self) {
         self.flush_tasks();
-        self.clip_nesting.pop_clip();
-        self.clip_context.pop_clip();
+        self.viewport.pop_clip();
     }
 
     fn is_multi_threaded(&self) -> bool {
@@ -716,7 +691,7 @@ impl Dispatcher for MultiThreadedDispatcher {
     }
 
     fn root_transform(&self) -> Affine {
-        Affine::IDENTITY
+        self.viewport.root_transform()
     }
 }
 
@@ -833,6 +808,7 @@ impl AllocationGroup {
 #[derive(Debug)]
 pub(crate) struct RenderTask {
     pub(crate) idx: u32,
+    pub(crate) viewport: SizeU16,
     pub(crate) clip_path: Option<OwnedClip>,
     pub(crate) allocation_group: AllocationGroup,
 }
@@ -864,6 +840,7 @@ pub(crate) enum RenderTaskType {
         mask: Option<OwnedMask>,
     },
     PushLayer {
+        filter_data: Option<Box<FilterData>>,
         clip_path: Option<(Range<u32>, Affine)>,
         blend_mode: BlendMode,
         opacity: f32,
@@ -888,6 +865,7 @@ pub(crate) enum RecordedCommand {
         mask: Option<OwnedMask>,
     },
     PushLayer {
+        filter_data: Option<Box<FilterData>>,
         thread_id: u8,
         clip_path: Option<Range<u32>>,
         clip_bbox: Option<RectU16>,

@@ -289,8 +289,7 @@ impl FilterData {
     }
 
     /// The viewport of the filter layer's contents, given the viewport of its parent.
-    pub(crate) fn source_viewport(&self, parent: SizeU16) -> SizeU16 {
-        let padding = self.source_padding;
+    pub(crate) fn source_viewport(parent: SizeU16, padding: PaddingU16) -> SizeU16 {
         SizeU16::from_wh(
             parent
                 .width()

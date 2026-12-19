@@ -71,7 +71,7 @@ fn gpu_schedule_cropped_blend_preserves_child_source_offset(ctx: &mut impl Rende
 }
 
 /// Test an empty destructive child inside a filter layer with a non-zero source shift.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn gpu_schedule_empty_destructive_child_in_shifted_filter(ctx: &mut impl Renderer) {
     ctx.fill(FillDraw::new(
         Rect::new(8.0, 8.0, 92.0, 92.0),
@@ -221,7 +221,7 @@ fn gpu_schedule_atlas_page_index_two(ctx: &mut impl Renderer) {
 }
 
 /// Test the behavior when a whole filter layer needs to be processed on page 1.
-#[vello_test(skip_multithreaded, cpu_u8_tolerance = 3, gpu_tolerance = 1)]
+#[vello_test(cpu_u8_tolerance = 3, gpu_tolerance = 1)]
 fn gpu_schedule_filter_atlas_page_one(ctx: &mut impl Renderer) {
     const BOUNDS: Rect = Rect::new(6.0, 6.0, 94.0, 94.0);
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
@@ -272,7 +272,7 @@ fn gpu_schedule_filter_atlas_page_one(ctx: &mut impl Renderer) {
 }
 
 /// Test the behavior when multiple filter layers are batched together in a single layer texture.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn gpu_schedule_filter_batch_page_zero(ctx: &mut impl Renderer) {
     let blur_two = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
     let blur_four = Filter::from_primitive(FilterPrimitive::gaussian_blur(4.0, EdgeMode::None));
@@ -324,7 +324,7 @@ fn gpu_schedule_filter_batch_page_zero(ctx: &mut impl Renderer) {
 }
 
 /// Test batching filter chains of different lengths.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn gpu_schedule_filter_chains_batch(ctx: &mut impl Renderer) {
     let shadow = FilterPrimitive::DropShadow {
         dx: 3.0,
@@ -374,7 +374,7 @@ fn gpu_schedule_filter_chains_batch(ctx: &mut impl Renderer) {
 }
 
 /// Test nested filter chain layers that both run in several filter phases.
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn gpu_schedule_nested_filter_chains(ctx: &mut impl Renderer) {
     let shadow = |d| FilterPrimitive::DropShadow {
         dx: d,

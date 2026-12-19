@@ -382,10 +382,6 @@ impl RenderContext {
     /// Push a new layer with the given transform.
     ///
     /// The transform applies to both the clip and the filter of the layer, but not to its mask.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the layer has a filter and this context uses multi-threaded rendering.
     pub fn push_layer(&mut self, layer: Layer<'_>, transform: Affine) {
         let mask = layer.mask.map(OwnedMask::from);
         let opacity = layer.opacity.clamp(0.0, 1.0);

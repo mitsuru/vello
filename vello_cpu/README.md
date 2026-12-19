@@ -136,8 +136,7 @@ It provides excellent performance across a wide range of workloads, with
 optimized SIMD implementations for all major architectures. The renderer is
 still under active development, however, and a few limitations remain:
 
-- Complex filter graphs are currently not supported at all and will panic. In
-  multi-threaded mode, even simple filters are currently unsupported.
+- Complex filter graphs are currently not supported at all and will panic.
 - Parts of the API and its documentation are still suboptimal, for example the
   [`Resources`][] lifecycle.
 - Some exposed features remain experimental and are not recommended for use,

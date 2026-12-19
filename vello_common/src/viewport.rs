@@ -5,7 +5,7 @@
 
 use crate::clip::{ClipNesting, ClipRef, ClipState};
 use crate::filter::FilterData;
-use crate::geometry::{RectU16, SizeU16};
+use crate::geometry::{PaddingU16, RectU16, SizeU16};
 use crate::kurbo::{Affine, BezPath, Rect};
 use crate::record::{LayerClip, PoppedLayer};
 use crate::strip_generator::{StripGenerator, StripStorage};
@@ -88,7 +88,6 @@ impl ViewportState {
         filter_data: Option<&FilterData>,
         strip_storage: &mut StripStorage,
     ) -> Option<LayerClip> {
-        self.clip_nesting.push_layer();
         // TODO: The layer clip already includes the exact active clip, but non-filter layers still
         // clip their contents to it as well, so anti-aliased clip edges are applied twice. Clip
         // the contents to the pixel bounds of the active clip instead, like for filter layers.
@@ -108,10 +107,17 @@ impl ViewportState {
                 strip_range,
                 thread_idx: 0,
             });
-        if let Some(filter_data) = filter_data {
-            self.push_root_viewport(filter_data);
-        }
+        self.push_layer_state(filter_data.map(|filter| filter.source_padding));
         layer_clip
+    }
+
+    /// Enter a layer whose clip is generated separately in the parent viewport.
+    /// Filter layers require source padding even when all four sides are zero.
+    pub fn push_layer_state(&mut self, source_padding: Option<PaddingU16>) {
+        self.clip_nesting.push_layer();
+        if let Some(padding) = source_padding {
+            self.push_root_viewport(padding);
+        }
     }
 
     /// Push a new clip path.
@@ -145,18 +151,16 @@ impl ViewportState {
         self.clip_state.pop_clip();
     }
 
-    fn push_root_viewport(&mut self, filter_data: &FilterData) {
-        let viewport = filter_data.source_viewport(SizeU16::from_wh(
-            self.strip_generator.width(),
-            self.strip_generator.height(),
-        ));
+    fn push_root_viewport(&mut self, padding: PaddingU16) {
+        let viewport =
+            FilterData::source_viewport(SizeU16::from_wh(self.width(), self.height()), padding);
         // TODO: Use a pool of strip generators.
         let filter_generator = StripGenerator::new(viewport.width(), viewport.height(), self.level);
         let parent_generator = core::mem::replace(&mut self.strip_generator, filter_generator);
         self.strip_generator_stack.push(parent_generator);
 
         self.clip_state
-            .push_root_viewport(filter_data.source_padding, &mut self.strip_generator);
+            .push_root_viewport(padding, &mut self.strip_generator);
     }
 
     /// Pop the layer last pushed with [`Self::push_layer`].

@@ -26,7 +26,7 @@ use vello_cpu::kurbo::Dashes;
 use vello_dev_macros::vello_test;
 
 // TODO: Update this test to use non-wide tile dimensions.
-#[vello_test(skip_multithreaded, width = 256, height = 40)]
+#[vello_test(width = 256, height = 40)]
 fn filter_flood(ctx: &mut impl Renderer) {
     let filter_flood = Filter::from_primitive(FilterPrimitive::Flood { color: TOMATO });
 
@@ -42,7 +42,7 @@ fn filter_flood(ctx: &mut impl Renderer) {
 ///
 /// Note: SVG-compliant flood would use `feComposite` with `operator="in"`, which requires
 /// implementing the composite primitive and filter subregions.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_flood_star(ctx: &mut impl Renderer) {
     let filter_flood = Filter::from_primitive(FilterPrimitive::Flood { color: TOMATO });
     let star_path = circular_star(Point::new(50.0, 50.0), 5, 20.0, 40.0);
@@ -58,7 +58,7 @@ fn filter_flood_star(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_flood_transparent_paint(ctx: &mut impl Renderer) {
     let filter_flood = Filter::from_primitive(FilterPrimitive::Flood { color: TOMATO });
     let rect = Rect::new(8.0, 8.0, 48.0, 92.0);
@@ -70,7 +70,7 @@ fn filter_flood_transparent_paint(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset_simple(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 15.0, dy: 15.0 });
     ctx.push_filter_layer(filter, Affine::IDENTITY);
@@ -78,7 +78,7 @@ fn filter_offset_simple(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, transparent, width = 24, height = 16)]
+#[vello_test(transparent, width = 24, height = 16)]
 fn filter_offset_rounds_half_away_from_zero(ctx: &mut impl Renderer) {
     for (x, y, shift) in [
         (4.0, 4.0, -0.5),
@@ -112,7 +112,7 @@ fn filter_offset_rounds_half_away_from_zero(ctx: &mut impl Renderer) {
     }
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset_vertical_only(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 10.0 });
     ctx.push_filter_layer(filter, Affine::IDENTITY);
@@ -120,7 +120,7 @@ fn filter_offset_vertical_only(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset_horizontal_only(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 10.0, dy: 0.0 });
     ctx.push_filter_layer(filter, Affine::IDENTITY);
@@ -128,7 +128,7 @@ fn filter_offset_horizontal_only(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset_flipped(ctx: &mut impl Renderer) {
     let transform = Affine::translate((100.0, 100.0)) * Affine::scale(-1.0);
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 10.0 });
@@ -137,7 +137,7 @@ fn filter_offset_flipped(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset_no_offset(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
     ctx.push_filter_layer(filter, Affine::IDENTITY);
@@ -145,7 +145,7 @@ fn filter_offset_no_offset(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, cpu_u8_tolerance = 1)]
+#[vello_test(cpu_u8_tolerance = 1)]
 fn filter_clip_layer_correctly_culls_strips_vertical(ctx: &mut impl Renderer) {
     filter_clip_layer_correctly_culls_strips(
         ctx,
@@ -155,7 +155,7 @@ fn filter_clip_layer_correctly_culls_strips_vertical(ctx: &mut impl Renderer) {
     );
 }
 
-#[vello_test(skip_multithreaded, cpu_u8_tolerance = 1)]
+#[vello_test(cpu_u8_tolerance = 1)]
 fn filter_clip_layer_correctly_culls_strips_horizontal(ctx: &mut impl Renderer) {
     filter_clip_layer_correctly_culls_strips(
         ctx,
@@ -197,7 +197,7 @@ fn filter_clip_layer_correctly_culls_strips(
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset_nested(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 10.0, dy: 10.0 });
     ctx.push_filter_layer(filter.clone(), Affine::IDENTITY);
@@ -209,7 +209,7 @@ fn filter_offset_nested(ctx: &mut impl Renderer) {
 
 /// Test Gaussian blur with small radius (`std_deviation` = 2.0, no decimation).
 /// Uses direct separable convolution at full resolution.
-#[vello_test(skip_multithreaded, webgl_texture)]
+#[vello_test(webgl_texture)]
 fn filter_gaussian_blur_no_decimation(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
     let rect = Rect::new(20.0, 20.0, 80.0, 80.0).to_path(0.1);
@@ -221,7 +221,7 @@ fn filter_gaussian_blur_no_decimation(ctx: &mut impl Renderer) {
 
 /// Test Gaussian blur with larger radius (`std_deviation` = 4.0, uses decimation).
 /// Uses multi-scale downsampling for performance.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gaussian_blur_with_decimation(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(4.0, EdgeMode::None));
     let rect = Rect::new(20.0, 20.0, 80.0, 80.0).to_path(0.1);
@@ -248,7 +248,7 @@ fn fill_gradient_rect_40(ctx: &mut impl Renderer) {
 
 /// A blur along the x-axis only (`std_deviation_y` = 0): the rectangle's top and
 /// bottom edges stay sharp.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gaussian_blur_horizontal(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 4.0,
@@ -264,7 +264,7 @@ fn filter_gaussian_blur_horizontal(ctx: &mut impl Renderer) {
 
 /// A blur along the y-axis only (`std_deviation_x` = 0): the rectangle's left and
 /// right edges stay sharp.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gaussian_blur_vertical(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 0.0,
@@ -280,7 +280,7 @@ fn filter_gaussian_blur_vertical(ctx: &mut impl Renderer) {
 
 /// Different deviations per axis, where only the x-axis decimates (σx = 6 takes two
 /// levels, σy = 1.5 none).
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gaussian_blur_anisotropic(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 6.0,
@@ -296,7 +296,7 @@ fn filter_gaussian_blur_anisotropic(ctx: &mut impl Renderer) {
 
 /// An anisotropic blur under a quarter turn blurs the other axis: this renders like
 /// `filter_gaussian_blur_vertical`, not like the horizontal one.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gaussian_blur_anisotropic_rotated(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 4.0,
@@ -313,7 +313,7 @@ fn filter_gaussian_blur_anisotropic_rotated(ctx: &mut impl Renderer) {
 
 /// A non-uniform scale scales each axis's deviation on its own: a uniform σ = 2
 /// under `scale(3, 1)` blurs x three times as much as y.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gaussian_blur_anisotropic_scaled(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 2.0,
@@ -328,7 +328,7 @@ fn filter_gaussian_blur_anisotropic_scaled(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_gradient_blur(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(3.0, EdgeMode::None));
 
@@ -337,7 +337,7 @@ fn filter_gradient_blur(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_gradient_blur_nested(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(3.0, EdgeMode::None));
 
@@ -350,7 +350,7 @@ fn filter_gradient_blur_nested(ctx: &mut impl Renderer) {
 
 /// Test drop shadow filter on text glyph.
 /// Creates a blurred, offset shadow beneath the original graphic.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_drop_shadow(ctx: &mut impl Renderer) {
     let font_size: f32 = 80_f32;
     let (font, glyphs) = layout_glyphs_roboto("A", font_size);
@@ -375,7 +375,7 @@ fn filter_drop_shadow(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_drop_shadow_only_simple(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadowOnly {
         dx: 20.0,
@@ -390,7 +390,7 @@ fn filter_drop_shadow_only_simple(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_drop_shadow_only_simple_with_opacity(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadowOnly {
         dx: 20.0,
@@ -408,7 +408,7 @@ fn filter_drop_shadow_only_simple_with_opacity(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_drop_shadow_only_four_directions(ctx: &mut impl Renderer) {
     let rect = Rect::new(35.0, 35.0, 65.0, 65.0);
     let shadows = [
@@ -435,7 +435,7 @@ fn filter_drop_shadow_only_four_directions(ctx: &mut impl Renderer) {
 }
 
 // Make sure drop shadows are not cut off at the top/left.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1, width = 100, height = 100)]
+#[vello_test(gpu_tolerance = 1, width = 100, height = 100)]
 fn filter_drop_shadow_offscreen(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 20.0,
@@ -454,7 +454,7 @@ fn filter_drop_shadow_offscreen(ctx: &mut impl Renderer) {
 }
 
 // Make sure drop shadows don't fade out at the bottom/right edge of the viewport.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1, width = 100, height = 100)]
+#[vello_test(gpu_tolerance = 1, width = 100, height = 100)]
 fn filter_drop_shadow_offscreen_bottom_right(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 8.0,
@@ -473,7 +473,7 @@ fn filter_drop_shadow_offscreen_bottom_right(ctx: &mut impl Renderer) {
 }
 
 // Make sure drop shadows don't fade out at the top/left edge of the viewport.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1, width = 100, height = 100)]
+#[vello_test(gpu_tolerance = 1, width = 100, height = 100)]
 fn filter_drop_shadow_offscreen_top_left(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: -8.0,
@@ -491,7 +491,7 @@ fn filter_drop_shadow_offscreen_top_left(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_nested_offscreen_pulled_in(ctx: &mut impl Renderer) {
     ctx.push_filter_layer(
         Filter::from_primitive(FilterPrimitive::Offset { dx: -75.0, dy: 0.0 }),
@@ -514,7 +514,7 @@ fn filter_nested_offscreen_pulled_in(ctx: &mut impl Renderer) {
 
 /// Test drop shadow on a simple rectangle.
 /// Verifies the offset pixel optimization works correctly with different offsets.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_drop_shadow_corners(ctx: &mut impl Renderer) {
     // Layout parameters
     let margin = 8.0;
@@ -668,7 +668,7 @@ fn filter_drop_shadow_corners(ctx: &mut impl Renderer) {
 }
 
 /// Applies filters to individual draws, each in its own filter layer.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_layer_per_draw(ctx: &mut impl Renderer) {
     let filter_drop_shadow = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 2.0,
@@ -731,7 +731,7 @@ fn filter_layer_per_draw(ctx: &mut impl Renderer) {
 
 /// Test filter interactions with layers, clips, blend modes, and opacity.
 /// 9 scenarios testing filters at various depths, with clips, opacity, blend modes, etc.
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_varying_depths_clips_and_compositions(ctx: &mut impl Renderer) {
     let filter_drop_shadow = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 2.0,
@@ -1291,7 +1291,7 @@ fn filter_varying_depths_clips_and_compositions(ctx: &mut impl Renderer) {
 /// This verifies that the expansion calculation uses `transform_rect_bbox` to account for
 /// the full transformation matrix (including rotation and shear), rather than just extracting
 /// x/y scales separately. A 45-degree rotation should produce a diamond-shaped blur.
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_rotated_blur(ctx: &mut impl Renderer) {
     let filter_gaussian_blur =
         Filter::from_primitive(FilterPrimitive::gaussian_blur(4.0, EdgeMode::None));
@@ -1379,7 +1379,7 @@ fn filter_rotated_blur(ctx: &mut impl Renderer) {
 }
 
 /// Test that zero blur acts as identity (no-op).
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_gaussian_blur_zero(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(0.0, EdgeMode::None));
     let rect = Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1);
@@ -1390,7 +1390,7 @@ fn filter_gaussian_blur_zero(ctx: &mut impl Renderer) {
 }
 
 /// Test drop shadow with sub-pixel offsets.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_drop_shadow_fractional_offset(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 2.5,
@@ -1407,7 +1407,7 @@ fn filter_drop_shadow_fractional_offset(ctx: &mut impl Renderer) {
 }
 
 /// Test drop shadow with zero offset (shadow directly behind).
-#[vello_test(skip_multithreaded, diff_pixels = 4)]
+#[vello_test(diff_pixels = 4)]
 fn filter_drop_shadow_zero_offset(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 0.0,
@@ -1426,7 +1426,7 @@ fn filter_drop_shadow_zero_offset(ctx: &mut impl Renderer) {
 /// Test offset filter primitive.
 ///
 /// This shifts content within a filter layer and should not clip content to the original bounds.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_offset(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset {
         dx: 18.0,
@@ -1455,7 +1455,7 @@ fn filter_offset(ctx: &mut impl Renderer) {
 }
 
 /// Test blur with various transforms (translate, rotate, scale, skew).
-#[vello_test(skip_multithreaded, gpu_tolerance = 3, diff_pixels = 1)]
+#[vello_test(gpu_tolerance = 3, diff_pixels = 1)]
 fn filter_transformed_blur(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(3.0, EdgeMode::None));
 
@@ -1471,7 +1471,7 @@ fn filter_transformed_blur(ctx: &mut impl Renderer) {
 }
 
 /// Test filter layer with no content drawn.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_empty_layers(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(4.0, EdgeMode::None));
 
@@ -1485,7 +1485,7 @@ fn filter_empty_layers(ctx: &mut impl Renderer) {
 }
 
 /// Test nested filter layers (blur inside drop shadow).
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_nested_layers(ctx: &mut impl Renderer) {
     let blur = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
     let shadow = Filter::from_primitive(FilterPrimitive::DropShadow {
@@ -1507,7 +1507,7 @@ fn filter_nested_layers(ctx: &mut impl Renderer) {
 }
 
 /// Test blur with very large `std_deviation`.
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_extreme_blur(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(20.0, EdgeMode::None));
     let rect = Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1);
@@ -1517,7 +1517,7 @@ fn filter_extreme_blur(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 4, width = 400, height = 400)]
+#[vello_test(gpu_tolerance = 4, width = 400, height = 400)]
 fn filter_extreme_blur_2(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(36.0, EdgeMode::None));
     let rect = Rect::new(100.0, 100.0, 300.0, 300.0).to_path(0.1);
@@ -1528,7 +1528,7 @@ fn filter_extreme_blur_2(ctx: &mut impl Renderer) {
 }
 
 /// Test filter on semi-transparent shapes.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_transparent_shapes(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(3.0, EdgeMode::None));
 
@@ -1549,7 +1549,7 @@ fn filter_transparent_shapes(ctx: &mut impl Renderer) {
 }
 
 /// Test filter on stroked paths.
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_stroked_paths(ctx: &mut impl Renderer) {
     use vello_common::kurbo::{Cap, Join, Stroke};
 
@@ -1575,7 +1575,7 @@ fn filter_stroked_paths(ctx: &mut impl Renderer) {
 /// Test filter on shapes at canvas boundaries.
 ///
 /// See: <https://github.com/linebender/vello/issues/1304>
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn issue_filter_canvas_boundaries(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(5.0, EdgeMode::None));
 
@@ -1604,7 +1604,7 @@ fn issue_filter_canvas_boundaries(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_with_opacity(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
     let rect = Rect::new(20.0, 20.0, 80.0, 80.0).to_path(0.1);
@@ -1617,7 +1617,7 @@ fn filter_with_opacity(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_with_nested_opacity(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
     let rect = Rect::new(20.0, 20.0, 80.0, 80.0).to_path(0.1);
@@ -1631,7 +1631,7 @@ fn filter_with_nested_opacity(ctx: &mut impl Renderer) {
 
 // An RTX 4090 on Windows needs one level more GPU tolerance.
 // See <https://github.com/linebender/vello/pull/1516>
-#[vello_test(skip_multithreaded, windows(gpu_tolerance = 1))]
+#[vello_test(windows(gpu_tolerance = 1))]
 fn filter_in_nested_layer(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
 
@@ -1646,7 +1646,7 @@ fn filter_in_nested_layer(ctx: &mut impl Renderer) {
 
 // An RTX 4090 on Windows needs one level more GPU tolerance.
 // See <https://github.com/linebender/vello/pull/1516>
-#[vello_test(skip_multithreaded, windows(gpu_tolerance = 1))]
+#[vello_test(windows(gpu_tolerance = 1))]
 fn filter_in_double_nested_layer(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
 
@@ -1662,7 +1662,7 @@ fn filter_in_double_nested_layer(ctx: &mut impl Renderer) {
 }
 
 // This test uses `no_ref` because we don't care about the output, just that it doesn't panic.
-#[vello_test(skip_multithreaded, no_ref)]
+#[vello_test(no_ref)]
 fn filter_on_right_of_viewport(ctx: &mut impl Renderer) {
     let offset = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
 
@@ -1713,12 +1713,7 @@ fn filter_gaussian_blur_edge_mode_mirror(ctx: &mut impl Renderer) {
 
 // An RTX 3090 Ti on Windows needs one level more GPU tolerance, through wgpu and in WebGL.
 // See <https://github.com/linebender/vello/issues/2084>
-#[vello_test(
-    skip_multithreaded,
-    gpu_tolerance = 1,
-    windows(gpu_tolerance = 2),
-    wasm(gpu_tolerance = 2)
-)]
+#[vello_test(gpu_tolerance = 1, windows(gpu_tolerance = 2), wasm(gpu_tolerance = 2))]
 fn filter_blur_with_image(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(4.0, EdgeMode::None));
 
@@ -1757,7 +1752,7 @@ fn filter_over_existing_content_inner<R: Renderer>(ctx: &mut R, draw_bg: impl Fn
 }
 
 // Test the interaction between fast rect path and filter layers.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_over_existing_content_rect(ctx: &mut impl Renderer) {
     filter_over_existing_content_inner(ctx, |ctx| {
         ctx.fill(FillDraw::new(Rect::new(10.0, 10.0, 90.0, 90.0), GREEN));
@@ -1765,7 +1760,7 @@ fn filter_over_existing_content_rect(ctx: &mut impl Renderer) {
 }
 
 // Test the interaction between fast path and filter layers.
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_over_existing_content_star(ctx: &mut impl Renderer) {
     filter_over_existing_content_inner(ctx, |ctx| {
         let star = circular_star(Point::new(50.0, 50.0), 5, 15.0, 35.0);
@@ -1773,7 +1768,7 @@ fn filter_over_existing_content_star(ctx: &mut impl Renderer) {
     });
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_interleaved_fast_path(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
     ctx.fill(FillDraw::new(Rect::new(10.0, 10.0, 40.0, 40.0), GREEN));
@@ -1789,7 +1784,7 @@ fn filter_interleaved_fast_path(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_blending_in_layer(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
 
@@ -1803,7 +1798,7 @@ fn filter_blending_in_layer(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_no_depth)]
+#[vello_test(gpu_no_depth)]
 fn filter_layer_with_blending(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
 
@@ -1820,7 +1815,7 @@ fn filter_layer_with_blending(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_layer_with_blending_and_opacity(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
 
@@ -1838,7 +1833,7 @@ fn filter_layer_with_blending_and_opacity(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_clip_with_constrained_blur(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(16.0, EdgeMode::None));
     let clip = Rect::new(15.0, 15.0, 85.0, 85.0).to_path(0.1);
@@ -1853,7 +1848,7 @@ fn filter_clip_with_constrained_blur(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_and_clip_combined_layer(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 5.0, dy: 5.0 });
     let clip = Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1);
@@ -1866,7 +1861,7 @@ fn filter_and_clip_combined_layer(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_clip_blend_nested(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
     let clip = Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1);
@@ -1886,7 +1881,7 @@ fn filter_clip_blend_nested(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_with_non_rect_clip(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(7.0, EdgeMode::None));
     let clip = Circle::new((50.0, 50.0), 30.0).to_path(0.1);
@@ -1900,7 +1895,7 @@ fn filter_with_non_rect_clip(ctx: &mut impl Renderer) {
 
 // An RTX 4090 on Windows needs one level more GPU tolerance.
 // See <https://github.com/linebender/vello/pull/1608>
-#[vello_test(skip_multithreaded, windows(gpu_tolerance = 1))]
+#[vello_test(windows(gpu_tolerance = 1))]
 fn filter_drop_shadow_inside_clip(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::DropShadow {
         dx: 20.0,
@@ -1918,7 +1913,7 @@ fn filter_drop_shadow_inside_clip(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_sequential_clip_layers(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
 
@@ -1937,7 +1932,7 @@ fn filter_sequential_clip_layers(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_with_out_of_bounds_clip(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(2.0, EdgeMode::None));
     let clip = Rect::new(-20.0, -20.0, 30.0, 30.0).to_path(0.1);
@@ -1949,7 +1944,7 @@ fn filter_with_out_of_bounds_clip(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_with_inner_clip_layer(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(5.0, EdgeMode::None));
     let clip = Rect::new(30.0, 30.0, 70.0, 70.0).to_path(0.1);
@@ -1961,7 +1956,7 @@ fn filter_with_inner_clip_layer(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_with_inner_clip_shifted(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 });
     let clip = Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1);
@@ -1973,12 +1968,12 @@ fn filter_with_inner_clip_shifted(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, width = 256, height = 100, gpu_tolerance = 2)]
+#[vello_test(width = 256, height = 100, gpu_tolerance = 2)]
 fn filter_gaussian_blur_edge_mode_none(ctx: &mut impl Renderer) {
     blur_with_edge_mode(ctx, EdgeMode::None);
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_with_outer_clip_path(ctx: &mut impl Renderer) {
     let clip_rect = Rect::new(25.0, 25.0, 75.0, 75.0);
     let rect = clip_rect.inflate(5.0, 5.0);
@@ -1991,7 +1986,7 @@ fn filter_with_outer_clip_path(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_with_outer_scaled_clip_rect(ctx: &mut impl Renderer) {
     let clip_rect = Rect::new(10.0, 20.0, 40.0, 80.0);
     let blur = Filter::from_primitive(FilterPrimitive::gaussian_blur(5.0, EdgeMode::None));
@@ -2003,7 +1998,7 @@ fn filter_with_outer_scaled_clip_rect(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_with_outer_rotated_clip_rect(ctx: &mut impl Renderer) {
     let clip_rect = Rect::new(25.0, 25.0, 75.0, 75.0);
     let rect = clip_rect.inflate(15.0, 15.0);
@@ -2019,7 +2014,7 @@ fn filter_with_outer_rotated_clip_rect(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_with_inner_clip_path(ctx: &mut impl Renderer) {
     let clip_rect = Rect::new(25.0, 25.0, 75.0, 75.0);
     let rect = clip_rect.inflate(5.0, 5.0);
@@ -2032,7 +2027,7 @@ fn filter_with_inner_clip_path(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_nested_with_outer_clip_path(ctx: &mut impl Renderer) {
     let shape = Circle::new((40.0, 40.0), 20.0).to_path(0.1);
     let clip_rect = Rect::new(20.0, 20.0, 60.0, 60.0).to_path(0.1);
@@ -2056,11 +2051,7 @@ fn filter_nested_with_outer_clip_path(ctx: &mut impl Renderer) {
 
 // An RTX 3090 Ti on Windows needs one level more GPU tolerance, through wgpu and in WebGL.
 // See <https://github.com/linebender/vello/issues/2084>
-#[vello_test(
-    skip_multithreaded,
-    windows(gpu_tolerance = 1),
-    wasm(gpu_tolerance = 1)
-)]
+#[vello_test(windows(gpu_tolerance = 1), wasm(gpu_tolerance = 1))]
 fn filter_with_clip_rects_outside_of_viewport(ctx: &mut impl Renderer) {
     // This test draws 100x100 rectangles at the border of each viewport side, with a drop
     // shadow that moves them into the viewport. Each is clipped to a 10x60 (or 60x10)
@@ -2106,13 +2097,7 @@ fn filter_with_clip_rects_outside_of_viewport(ctx: &mut impl Renderer) {
     }
 }
 
-#[vello_test(
-    skip_multithreaded,
-    width = 600,
-    height = 450,
-    cpu_u8_tolerance = 1,
-    gpu_tolerance = 2
-)]
+#[vello_test(width = 600, height = 450, cpu_u8_tolerance = 1, gpu_tolerance = 2)]
 fn filter_expansion_grid(ctx: &mut impl Renderer) {
     #[derive(Clone, Copy)]
     enum ExpansionFilter {
@@ -2259,7 +2244,7 @@ fn filter_expansion_grid(ctx: &mut impl Renderer) {
     }
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_with_clip_and_inner_clip(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::gaussian_blur(10.0, EdgeMode::None));
     let clip1 = Rect::new(25.0, 25.0, 75.0, 75.0).to_path(0.1);
@@ -2285,7 +2270,7 @@ fn chain_drop_shadow(dx: f32, dy: f32, std_deviation: f32) -> FilterPrimitive {
     }
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_chain_offset_drop_shadow(ctx: &mut impl Renderer) {
     let filter = filter_chain([
         FilterPrimitive::Offset { dx: 12.0, dy: -8.0 },
@@ -2300,7 +2285,7 @@ fn filter_chain_offset_drop_shadow(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(width = 220, height = 110, skip_multithreaded, gpu_tolerance = 4)]
+#[vello_test(width = 220, height = 110, gpu_tolerance = 4)]
 fn filter_chain_three_drop_shadows(ctx: &mut impl Renderer) {
     let font_size: f32 = 56_f32;
     let (font, glyphs) = layout_glyphs_roboto("Glow", font_size);
@@ -2324,7 +2309,7 @@ fn filter_chain_three_drop_shadows(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_chain_offset_shadow_only_offset(ctx: &mut impl Renderer) {
     let filter = filter_chain([
         FilterPrimitive::Offset { dx: 4.0, dy: 4.0 },
@@ -2343,7 +2328,7 @@ fn filter_chain_offset_shadow_only_offset(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 3)]
+#[vello_test(gpu_tolerance = 3)]
 fn filter_chain_transformed(ctx: &mut impl Renderer) {
     let filter = filter_chain([
         FilterPrimitive::Offset { dx: 6.0, dy: 0.0 },
@@ -2359,7 +2344,7 @@ fn filter_chain_transformed(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 1)]
+#[vello_test(gpu_tolerance = 1)]
 fn filter_in_clip_rect_drop_shadow_of_outside_source(ctx: &mut impl Renderer) {
     ctx.push_clip(Rect::new(40.0, 40.0, 80.0, 80.0), Affine::IDENTITY);
     ctx.push_filter_layer(
@@ -2377,7 +2362,7 @@ fn filter_in_clip_rect_drop_shadow_of_outside_source(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_layer_with_clip_path_in_clip_rect(ctx: &mut impl Renderer) {
     ctx.push_clip(Rect::new(0.0, 0.0, 60.0, 100.0), Affine::IDENTITY);
     ctx.push_layer(
@@ -2397,7 +2382,7 @@ fn filter_layer_with_clip_path_in_clip_rect(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_layer_in_clip_outside_blend_layer_clip_path(ctx: &mut impl Renderer) {
     let triangle = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| {
         let mut path = BezPath::new();
@@ -2431,7 +2416,7 @@ fn filter_layer_in_clip_outside_blend_layer_clip_path(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_in_fractional_clip_rect(ctx: &mut impl Renderer) {
     ctx.push_clip(Rect::new(10.5, 10.5, 50.5, 50.5), Affine::IDENTITY);
     ctx.push_filter_layer(
@@ -2446,7 +2431,7 @@ fn filter_in_fractional_clip_rect(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_in_clip_rect_partly_outside_viewport(ctx: &mut impl Renderer) {
     ctx.push_clip(Rect::new(-50.0, 20.0, 50.0, 80.0), Affine::IDENTITY);
     ctx.push_filter_layer(
@@ -2458,7 +2443,7 @@ fn filter_in_clip_rect_partly_outside_viewport(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn filter_transformed_in_clip_path(ctx: &mut impl Renderer) {
     ctx.push_clip(
         &Circle::new((50.0, 50.0), 35.0).to_path(0.1),
@@ -2491,7 +2476,7 @@ fn disc_mask(x: f64, y: f64) -> vello_common::mask::Mask {
     vello_common::mask::Mask::new_alpha(&mask_pix)
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_nested_mask_layer(ctx: &mut impl Renderer) {
     let blur = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 1.0,
@@ -2511,7 +2496,7 @@ fn filter_nested_mask_layer(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn filter_masked_filter_layer_nested(ctx: &mut impl Renderer) {
     let blur = Filter::from_primitive(FilterPrimitive::GaussianBlur {
         std_deviation_x: 1.0,
@@ -2533,7 +2518,7 @@ fn filter_masked_filter_layer_nested(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, skip_gpu)]
+#[vello_test(skip_gpu)]
 fn filter_offset_mask_non_isolated(ctx: &mut impl Renderer) {
     let filter = Filter::from_primitive(FilterPrimitive::Offset { dx: 10.0, dy: 5.0 });
     let mask = disc_mask(40.0, 45.0);

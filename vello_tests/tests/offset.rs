@@ -112,7 +112,7 @@ fn offset_down_right(ctx: &mut impl Renderer) {
     fill_clipped_star(ctx, (49, 51));
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn offset_filter_drop_shadow(ctx: &mut impl Renderer) {
     ctx.set_offset(OFFSET);
     ctx.push_filter_layer(
@@ -191,7 +191,7 @@ fn offset_src_over_isolates_root_blend(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn offset_destructive_filter_layer_outside_target(ctx: &mut impl Renderer) {
     ctx.set_offset((-50, 0));
     ctx.fill(FillDraw::new(Rect::new(0.0, 0.0, 100.0, 100.0), BLUE));

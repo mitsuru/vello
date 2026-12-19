@@ -160,7 +160,11 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>>(
     };
 
     // TODO: Reuse across frames so that pixmaps can be reused.
-    let mut filter_ctx = FilterContext::new(recorder.layers.len());
+    let mut filter_ctx = if recorder.filter_layers.is_empty() {
+        FilterContext::default()
+    } else {
+        FilterContext::new(recorder.layers.len())
+    };
     // We record filter layers upon "push", so nested filter layers get added after their
     // parents. Subsequent sibling filter layers also get added after the previous layer they
     // are composited into. Therefore, iterating in reverse order is enough to ensure that all

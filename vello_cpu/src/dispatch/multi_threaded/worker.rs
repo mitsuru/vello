@@ -48,6 +48,14 @@ impl Worker {
         mut render_task: RenderTask,
         result_sender: &mut RecordedCommandSender,
     ) {
+        // Batches can arrive from unrelated viewports on the same worker.
+        let viewport = render_task.viewport;
+        if self.strip_generator.width() != viewport.width()
+            || self.strip_generator.height() != viewport.height()
+        {
+            self.strip_generator
+                .reset(viewport.width(), viewport.height());
+        }
         let num_tasks = render_task.allocation_group.render_tasks.len();
         self.strip_storage.strips.clear();
         self.strip_storage
@@ -166,6 +174,7 @@ impl Worker {
                         .push(recorded_command);
                 }
                 RenderTaskType::PushLayer {
+                    filter_data,
                     clip_path,
                     blend_mode,
                     opacity,
@@ -173,8 +182,8 @@ impl Worker {
                     fill_rule,
                     aliasing_threshold,
                 } => {
-                    // The multi-threaded dispatcher doesn't support filter layers.
-                    let needs_clip = clip_path.is_some() || layer_needs_clip(blend_mode, false);
+                    let needs_clip =
+                        clip_path.is_some() || layer_needs_clip(blend_mode, filter_data.is_some());
                     let clip_path = clip_path.map(|(path_range, transform)| {
                         let path = &render_task.allocation_group.path
                             [path_range.start as usize..path_range.end as usize];
@@ -204,6 +213,7 @@ impl Worker {
                     };
 
                     let recorded_command = RecordedCommand::PushLayer {
+                        filter_data,
                         thread_id: self.thread_id,
                         clip_path: clip,
                         clip_bbox,

@@ -147,8 +147,7 @@ enum Backend {
 }
 
 impl Backend {
-    /// Vello CPU, rendering on one thread: its multi-threaded renderer doesn't support filters,
-    /// and another crate in the build can turn on its `multithreading` feature.
+    /// Keep the playground single-threaded even if another crate enables `multithreading`.
     fn cpu() -> Self {
         let settings = RenderSettings {
             num_threads: 0,

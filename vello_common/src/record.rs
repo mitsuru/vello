@@ -301,7 +301,7 @@ impl<D> CommandRecorder<D> {
         let viewport = match &layer.kind {
             RecordedLayerKind::Regular => parent_viewport,
             RecordedLayerKind::Filter { filter_data, .. } => {
-                filter_data.source_viewport(parent_viewport)
+                FilterData::source_viewport(parent_viewport, filter_data.source_padding)
             }
         };
         let id = self.push_layer_metadata(layer);

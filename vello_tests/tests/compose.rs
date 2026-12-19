@@ -551,7 +551,7 @@ fn compose_copy_outside_parent_clip_clears_parent(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn compose_clear_empty_filter_layer(ctx: &mut impl Renderer) {
     ctx.push_layer(Layer::default(), Affine::IDENTITY);
     ctx.fill(FillDraw::new(Rect::new(10.0, 10.0, 90.0, 90.0), BLUE));
@@ -568,7 +568,7 @@ fn compose_clear_empty_filter_layer(ctx: &mut impl Renderer) {
     ctx.pop_layer();
 }
 
-#[vello_test(skip_multithreaded, gpu_tolerance = 2)]
+#[vello_test(gpu_tolerance = 2)]
 fn compose_src_in_filter_layer_in_clip_rect(ctx: &mut impl Renderer) {
     ctx.fill(FillDraw::new(Rect::new(0.0, 0.0, 100.0, 100.0), YELLOW));
 
@@ -587,7 +587,7 @@ fn compose_src_in_filter_layer_in_clip_rect(ctx: &mut impl Renderer) {
     ctx.pop_clip();
 }
 
-#[vello_test(skip_multithreaded)]
+#[vello_test]
 fn compose_src_in_layer_in_filter_in_clip_rect(ctx: &mut impl Renderer) {
     ctx.push_clip(Rect::new(20.0, 20.0, 80.0, 80.0), Affine::IDENTITY);
     ctx.push_filter_layer(
