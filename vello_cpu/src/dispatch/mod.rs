@@ -7,7 +7,7 @@ pub(crate) mod single_threaded;
 
 use crate::RasterizerSettings;
 use crate::coarse::CommandBucketer;
-use crate::filter::context::FilterContext;
+use crate::filter::context::{FilterContext, ScratchBuffer};
 use crate::fine::{FineKernel, FineRenderParams, FineResources};
 use crate::kurbo::{Affine, BezPath, Rect, Stroke};
 use crate::peniko::{BlendMode, Fill};
@@ -119,15 +119,16 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         &mut Regions<'_>,
         TargetInit<PremulColor>,
         bool,
-    ),
+    ) + Sync,
 ) {
-    let mut bucket_and_rasterize = |cmds: &[Node],
-                                    viewport: RectU16,
-                                    filter_ctx: &FilterContext,
-                                    mut target: PixmapMut<'_>,
-                                    params: FineRenderParams,
-                                    target_init,
-                                    root_is_blend_target| {
+    let bucket_and_rasterize = |bucketer: &mut CommandBucketer,
+                                cmds: &[Node],
+                                viewport: RectU16,
+                                filter_ctx: &FilterContext,
+                                mut target: PixmapMut<'_>,
+                                params: FineRenderParams,
+                                target_init,
+                                root_is_blend_target| {
         bucketer.reset(viewport);
         bucketer.bucket_commands(
             cmds,
@@ -159,18 +160,10 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         );
     };
 
-    // TODO: Reuse across frames so that pixmaps can be reused.
-    let mut filter_ctx = if recorder.filter_layers.is_empty() {
-        FilterContext::default()
-    } else {
-        FilterContext::new(recorder.layers.len())
-    };
-    filter_ctx.scratch().parallel = PARALLEL;
-    // We record filter layers upon "push", so nested filter layers get added after their
-    // parents. Subsequent sibling filter layers also get added after the previous layer they
-    // are composited into. Therefore, iterating in reverse order is enough to ensure that all
-    // dependencies have been rendered before they are invoked.
-    for id in recorder.filter_layers.iter().rev().copied() {
+    let render_filter = |id: u32,
+                         filter_ctx: &FilterContext,
+                         bucketer: &mut CommandBucketer,
+                         scratch: &mut ScratchBuffer| {
         let RecordedLayerKind::Filter {
             filter_data: filter_plan,
             placement,
@@ -180,7 +173,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         };
         let pixmap_bbox = placement.pixmap_bbox();
         if pixmap_bbox.is_empty() {
-            continue;
+            return None;
         }
 
         let width = pixmap_bbox.width();
@@ -194,9 +187,10 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         };
 
         bucket_and_rasterize(
+            bucketer,
             &recorder.layers[id as usize].nodes,
             pixmap_bbox,
-            &filter_ctx,
+            filter_ctx,
             (&mut pixmap).into(),
             params,
             TargetInit::Clear(PremulColor::from_alpha_color(AlphaColor::TRANSPARENT)),
@@ -206,7 +200,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         F::filter_layer(
             &mut pixmap,
             &filter_plan.filter,
-            filter_ctx.scratch(),
+            scratch,
             filter_plan.transform,
         );
 
@@ -214,7 +208,36 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         // #[cfg(all(debug_assertions, feature = "std", feature = "png"))]
         // save_filtered_layer_debug(&pixmap, id);
 
-        filter_ctx.set_layer(id as usize, pixmap);
+        Some(pixmap)
+    };
+
+    let mut filter_ctx = if recorder.filter_layers.is_empty() {
+        FilterContext::default()
+    } else {
+        FilterContext::new(recorder.layers.len())
+    };
+    let mut scratch = ScratchBuffer::new();
+    scratch.parallel = PARALLEL;
+
+    match PARALLEL {
+        #[cfg(feature = "multithreading")]
+        true if recorder.filter_layers.len() > 1 && rayon::current_num_threads() > 1 => {
+            render_filter_layers_parallel(
+                recorder,
+                &mut filter_ctx,
+                bucketer,
+                &mut scratch,
+                render_filter,
+            );
+        }
+        _ => {
+            // Filters are recorded on push, so children follow their parents.
+            for &id in recorder.filter_layers.iter().rev() {
+                if let Some(pixmap) = render_filter(id, &filter_ctx, bucketer, &mut scratch) {
+                    filter_ctx.set_layer(id as usize, pixmap);
+                }
+            }
+        }
     }
 
     let target_init = settings.target_init.map(PremulColor::from_alpha_color);
@@ -224,6 +247,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
     };
 
     bucket_and_rasterize(
+        bucketer,
         &recorder.nodes,
         RectU16::new(0, 0, scene_width, scene_height),
         &filter_ctx,
@@ -232,6 +256,57 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         target_init,
         recorder.root_is_blend_target,
     );
+}
+
+#[cfg(feature = "multithreading")]
+fn render_filter_layers_parallel(
+    recorder: &CommandRecorder<RecordedFill>,
+    ctx: &mut FilterContext,
+    bucketer: &mut CommandBucketer,
+    scratch: &mut ScratchBuffer,
+    render: impl Fn(u32, &FilterContext, &mut CommandBucketer, &mut ScratchBuffer) -> Option<Pixmap>
+    + Sync,
+) {
+    use rayon::prelude::*;
+
+    let ids = &recorder.filter_layers;
+
+    // A filter can only sample descendants, including those inside regular layers.
+    // Only reorder the offscreen work. The recorded nodes retain painter's order.
+    let depth = |&id: &u32| recorder.layers[id as usize].depth;
+    let mut sorted;
+    let order = if ids.is_sorted_by_key(depth) {
+        ids
+    } else {
+        sorted = ids.clone();
+        sorted.sort_unstable_by_key(depth);
+        &sorted
+    };
+    let mut results = alloc::vec::Vec::new();
+    for group in order.chunk_by(|a, b| depth(a) == depth(b)).rev() {
+        if let &[id] = group {
+            if let Some(pixmap) = render(id, ctx, bucketer, scratch) {
+                ctx.set_layer(id as usize, pixmap);
+            }
+            continue;
+        }
+        group
+            .par_iter()
+            .map_init(
+                || {
+                    let mut scratch = ScratchBuffer::new();
+                    scratch.parallel = true;
+                    (CommandBucketer::from_wh(0, 0), scratch)
+                },
+                |(bucketer, scratch), &id| render(id, ctx, bucketer, scratch),
+            )
+            .collect_into_vec(&mut results);
+        for (&id, result) in group.iter().zip(results.drain(..)) {
+            if let Some(pixmap) = result {
+                ctx.set_layer(id as usize, pixmap);
+            }
+        }
+    }
 }
 
 /// Saves a filtered pixmap to disk for debugging purposes.
@@ -250,5 +325,59 @@ fn save_filtered_layer_debug(pixmap: &Pixmap, layer_id: usize) {
 
     if let Ok(png_data) = pixmap.clone().into_png() {
         let _ = std::fs::write(&filename, &png_data);
+    }
+}
+
+#[cfg(all(test, feature = "multithreading"))]
+mod tests {
+    use super::*;
+    use vello_common::filter_effects::{Filter, FilterPrimitive};
+    use vello_common::record::LayerProps;
+
+    #[test]
+    fn nested_filters_are_ready_before_their_parents() {
+        let mut recorder = CommandRecorder::<RecordedFill>::new(32, 32);
+        let props = || LayerProps {
+            blend_mode: BlendMode::default(),
+            opacity: 1.0,
+            mask: None,
+            clip_path: None,
+        };
+        let filter = || {
+            FilterData::new(
+                Filter::from_primitive(FilterPrimitive::Offset { dx: 0.0, dy: 0.0 }),
+                Affine::IDENTITY,
+            )
+        };
+        for _ in 0..2 {
+            recorder.push_layer(props(), Some(filter()));
+            recorder.push_layer(props(), None);
+            recorder.push_layer(props(), Some(filter()));
+            recorder.pop_layer();
+            recorder.pop_layer();
+            recorder.pop_layer();
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut bucketer = CommandBucketer::from_wh(32, 32);
+            let mut ctx = FilterContext::new(recorder.layers.len());
+            render_filter_layers_parallel(
+                &recorder,
+                &mut ctx,
+                &mut bucketer,
+                &mut ScratchBuffer::new(),
+                |id, ctx, _, _| {
+                    if id == 0 || id == 3 {
+                        assert!(ctx.filter_layer(2).is_some() && ctx.filter_layer(5).is_some());
+                    }
+                    assert!(ctx.filter_layer(id as usize).is_none());
+                    Some(Pixmap::new(1, 1))
+                },
+            );
+            assert!(ctx.filter_layer(0).is_some() && ctx.filter_layer(3).is_some());
+        });
     }
 }
