@@ -47,30 +47,34 @@ impl Worker {
         mut render_task: RenderTask,
         result_sender: &mut RecordedCommandSender,
     ) {
-        // Batches can arrive from unrelated viewports on the same worker.
-        let viewport = render_task.viewport;
-        if self.strip_generator.width() != viewport.width()
-            || self.strip_generator.height() != viewport.height()
-        {
-            self.strip_generator
-                .reset(viewport.width(), viewport.height());
-        }
-        let num_tasks = render_task.allocation_group.render_tasks.len();
         let task_idx = render_task.idx;
-        let path_clip = render_task.clip_path.as_ref().map(|c| ClipRef {
-            path: PathDataRef {
-                strips: c.strips.as_ref(),
-                alphas: c.alphas.as_ref(),
-                bbox: c.bbox,
-            },
-            shape: c.shape,
-        });
-
-        for task in render_task
+        let mut runs = render_task.allocation_group.viewports.iter();
+        let mut end = 0;
+        let mut path_clip = None;
+        for (index, task) in render_task
             .allocation_group
             .render_tasks
-            .drain(0..num_tasks)
+            .drain(..)
+            .enumerate()
         {
+            if index == end {
+                let run = runs.next().expect("each command must have a viewport");
+                end = run.end;
+                if self.strip_generator.width() != run.size.width()
+                    || self.strip_generator.height() != run.size.height()
+                {
+                    self.strip_generator
+                        .reset(run.size.width(), run.size.height());
+                }
+                path_clip = run.clip_path.as_ref().map(|c| ClipRef {
+                    path: PathDataRef {
+                        strips: c.strips.as_ref(),
+                        alphas: c.alphas.as_ref(),
+                        bbox: c.bbox,
+                    },
+                    shape: c.shape,
+                });
+            }
             match task {
                 RenderTaskType::FillRect {
                     needs_bbox,

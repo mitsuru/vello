@@ -235,21 +235,35 @@ impl MultiThreadedDispatcher {
         idx
     }
 
-    fn send_pending_tasks(&mut self) {
-        let task_idx = self.bump_task_idx();
-        let allocation_group =
-            std::mem::replace(&mut self.allocation_group, self.allocations.get());
-        let task_sender = self.task_sender.as_mut().unwrap();
+    // Capture the outgoing viewport before a filter changes the coordinate system.
+    // The cost threshold can already have sent the last command in this range.
+    fn finish_viewport(&mut self) {
+        let group = &mut self.allocation_group;
+        let end = group.render_tasks.len();
+        if end == 0 || group.viewports.last().is_some_and(|v| v.end == end) {
+            return;
+        }
         let clip_path = self.viewport.clip().map(|c| OwnedClip {
             strips: c.path.strips.into(),
             alphas: c.path.alphas.into(),
             bbox: c.path.bbox,
             shape: c.shape,
         });
+        group.viewports.push(ViewportRun {
+            end,
+            size: SizeU16::from_wh(self.viewport.width(), self.viewport.height()),
+            clip_path,
+        });
+    }
+
+    fn send_pending_tasks(&mut self) {
+        self.finish_viewport();
+        let task_idx = self.bump_task_idx();
+        let allocation_group =
+            std::mem::replace(&mut self.allocation_group, self.allocations.get());
+        let task_sender = self.task_sender.as_mut().unwrap();
         let task = RenderTask {
             idx: task_idx,
-            viewport: SizeU16::from_wh(self.viewport.width(), self.viewport.height()),
-            clip_path,
             allocation_group,
         };
         task_sender.send(task).unwrap();
@@ -502,7 +516,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         });
         if source_padding.is_some() {
             // The layer clip belongs to the parent viewport, even for a filter.
-            self.flush_tasks();
+            self.finish_viewport();
             self.layer_stack.push(PoppedLayer::Filter);
         } else {
             self.layer_stack.push(PoppedLayer::Regular);
@@ -513,7 +527,7 @@ impl Dispatcher for MultiThreadedDispatcher {
     fn pop_layer(&mut self) {
         let layer = self.layer_stack.pop().expect("layer stack underflow");
         if layer == PoppedLayer::Filter {
-            self.flush_tasks();
+            self.finish_viewport();
         }
         self.viewport.pop_layer(layer);
         self.register_task(RenderTaskType::PopLayer);
@@ -717,6 +731,7 @@ struct Allocations {
     /// The render tasks of a batch. They will be filled by the main thread as new fill/stroke commands
     /// come in and consumed by worker threads as they process them.
     render_tasks: AllocationManager<RenderTaskType>,
+    viewports: AllocationManager<ViewportRun>,
     /// The path store of a batch. It will be filled by the main thread as new commands come in
     /// and be used by the worker thread to generate the strips of a path.
     paths: AllocationManager<PathEl>,
@@ -736,12 +751,14 @@ impl Allocations {
         AllocationGroup {
             path,
             render_tasks,
+            viewports: self.viewports.get(),
             recorded_commands,
         }
     }
 
     fn put(&mut self, allocation: AllocationGroup) {
         self.render_tasks.put(allocation.render_tasks);
+        self.viewports.put(allocation.viewports);
         self.paths.put(allocation.path);
         self.recorded_commands.put(allocation.recorded_commands);
     }
@@ -751,6 +768,7 @@ impl Allocations {
 pub(crate) struct AllocationGroup {
     pub(crate) path: Vec<PathEl>,
     pub(crate) render_tasks: Vec<RenderTaskType>,
+    viewports: Vec<ViewportRun>,
     pub(crate) recorded_commands: Vec<RecordedCommand>,
 }
 
@@ -758,15 +776,23 @@ impl AllocationGroup {
     fn clear(&mut self) {
         self.path.clear();
         self.render_tasks.clear();
+        self.viewports.clear();
         self.recorded_commands.clear();
     }
 }
 
 #[derive(Debug)]
+struct ViewportRun {
+    /// Exclusive command index within this batch.
+    end: usize,
+    size: SizeU16,
+    clip_path: Option<OwnedClip>,
+}
+
+#[derive(Debug)]
 pub(crate) struct RenderTask {
     pub(crate) idx: u32,
-    pub(crate) viewport: SizeU16,
-    pub(crate) clip_path: Option<OwnedClip>,
+
     pub(crate) allocation_group: AllocationGroup,
 }
 
@@ -889,6 +915,44 @@ mod tests {
     use crate::kurbo::{Affine, Rect, Shape};
     use crate::peniko::{BlendMode, Fill};
     use vello_common::paint::{PaintHandle, PremulColor};
+
+    #[test]
+    fn filter_viewports_share_a_batch() {
+        use vello_common::filter::FilterData;
+        use vello_common::filter_effects::{Filter, FilterPrimitive};
+
+        let mut dispatcher = MultiThreadedDispatcher::new(100, 100, 2, Level::new());
+        for dx in [1.0, -9.0] {
+            let filter = Filter::from_primitive(FilterPrimitive::Offset { dx, dy: 1.0 });
+            dispatcher.push_layer(
+                None,
+                Fill::NonZero,
+                Affine::IDENTITY,
+                BlendMode::default(),
+                1.0,
+                None,
+                None,
+                Some(FilterData::new(filter, Affine::IDENTITY)),
+            );
+            dispatcher.fill_rect_fast(
+                &Rect::new(10.0, 10.0, 30.0, 40.0),
+                PaintHandle::Solid(PremulColor::from_alpha_color(BLUE)),
+                BlendMode::default(),
+                None,
+            );
+            dispatcher.pop_layer();
+        }
+        let runs = &dispatcher.allocation_group.viewports;
+        assert_eq!(
+            runs.iter().map(|v| v.end).collect::<alloc::vec::Vec<_>>(),
+            [1, 2, 4, 5]
+        );
+        assert_eq!(runs[0].size, runs[2].size);
+        assert_ne!(runs[1].size, runs[3].size);
+        dispatcher.flush();
+        assert_eq!(dispatcher.task_idx, 1);
+        assert_eq!(dispatcher.recorder.draws.len(), 2);
+    }
 
     #[test]
     fn worker_strip_ranges_survive_multiple_batches_until_reset() {
