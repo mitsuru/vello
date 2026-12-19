@@ -5,23 +5,20 @@ use crate::RasterizerSettings;
 use crate::coarse::CommandBucketer;
 use crate::coarse::depth::DepthBuffer;
 use crate::dispatch::Dispatcher;
-use crate::filter::context::FilterContext;
-use crate::fine::{Fine, FineKernel, FineRenderParams, FineResources, rasterize_region};
+use crate::fine::{Fine, FineKernel, FineResources, rasterize_region};
 use crate::kurbo::{Affine, BezPath, Rect, Stroke};
 use crate::peniko::{BlendMode, Fill};
 use crate::record::RecordedFill;
 use crate::region::Regions;
 use core::cell::RefCell;
 use vello_common::TargetInit;
-use vello_common::color::AlphaColor;
 use vello_common::encode::EncodedPaint;
 use vello_common::fearless_simd::{Level, Simd};
 use vello_common::filter::FilterData;
-use vello_common::geometry::RectU16;
 use vello_common::mask::OwnedMask;
 use vello_common::paint::{ImageResolver, PaintHandle, PremulColor};
-use vello_common::pixmap::{Pixmap, PixmapMut};
-use vello_common::record::{CommandRecorder, LayerProps, Node, RecordedLayerKind};
+use vello_common::pixmap::PixmapMut;
+use vello_common::record::{CommandRecorder, LayerProps};
 use vello_common::strip_generator::{GenerationMode, StripStorage};
 use vello_common::viewport::ViewportState;
 
@@ -107,71 +104,27 @@ impl SingleThreadedDispatcher {
         encoded_paints: &[EncodedPaint],
         image_resolver: &dyn ImageResolver,
     ) {
-        let filters = self.rasterize_filter_layers::<S, F>(simd, encoded_paints, image_resolver);
-        let target_init = settings.target_init.map(PremulColor::from_alpha_color);
-        let params = FineRenderParams {
-            scene_size: (scene_width, scene_height),
-            target_offset: settings.offset,
-        };
-
-        self.bucket_and_rasterize::<S, F>(
-            simd,
-            &self.recorder.nodes,
-            RectU16::new(0, 0, scene_width, scene_height),
-            &filters,
-            target,
-            params,
-            target_init,
-            self.recorder.root_is_blend_target,
-            encoded_paints,
-            image_resolver,
-        );
-    }
-
-    fn bucket_and_rasterize<S: Simd, F: FineKernel<S>>(
-        &self,
-        simd: S,
-        cmds: &[Node],
-        viewport: RectU16,
-        filter_ctx: &FilterContext,
-        mut target: PixmapMut<'_>,
-        params: FineRenderParams,
-        target_init: TargetInit<PremulColor>,
-        root_is_blend_target: bool,
-        encoded_paints: &[EncodedPaint],
-        image_resolver: &dyn ImageResolver,
-    ) {
-        let mut bucketer = self.bucketer.borrow_mut();
-        bucketer.reset(viewport);
-        bucketer.bucket_commands(
-            cmds,
-            &self.recorder.draws,
-            &self.recorder.layers,
+        super::rasterize_scene::<S, F>(
+            &self.recorder,
+            &mut self.bucketer.borrow_mut(),
             &self.strip_storage.strips,
+            &[self.strip_storage.alphas.as_slice()],
+            target,
+            scene_width,
+            scene_height,
+            settings,
             encoded_paints,
-            filter_ctx,
-        );
-
-        let alpha_buffers = &[self.strip_storage.alphas.as_slice()];
-        let resources = FineResources {
-            alpha_buffers,
-            encoded_paints,
-            filter_paints: &bucketer.filter_paints,
             image_resolver,
-        };
-        let mut regions = Regions::new(
-            &mut target,
-            params.scene_size,
-            params.target_offset,
-            bucketer.rows().len(),
-        );
-        Self::rasterize_target::<S, F>(
-            simd,
-            &bucketer,
-            resources,
-            &mut regions,
-            target_init,
-            root_is_blend_target,
+            |bucketer, resources, regions, target_init, root_is_blend_target| {
+                Self::rasterize_target::<S, F>(
+                    simd,
+                    bucketer,
+                    resources,
+                    regions,
+                    target_init,
+                    root_is_blend_target,
+                );
+            },
         );
     }
 
@@ -213,81 +166,6 @@ impl SingleThreadedDispatcher {
         let draw = RecordedFill::new(0, strip_range, paint, blend_mode, mask);
 
         self.recorder.push_draw(draw, strips);
-    }
-
-    /// Shift `mask` by the root transform, like the geometry drawn inside filter layers.
-    fn shift_mask(&self, mask: Option<OwnedMask>) -> Option<OwnedMask> {
-        let shift = self.viewport.root_transform().translation();
-        mask.map(|mask| OwnedMask {
-            x: mask.x.saturating_add(shift.x as i32),
-            y: mask.y.saturating_add(shift.y as i32),
-            ..mask
-        })
-    }
-
-    fn rasterize_filter_layers<S: Simd, F: FineKernel<S>>(
-        &self,
-        simd: S,
-        encoded_paints: &[EncodedPaint],
-        image_resolver: &dyn ImageResolver,
-    ) -> FilterContext {
-        // TODO: Reuse across frames so that pixmaps can be reused.
-        let mut filter_ctx = FilterContext::new(self.recorder.layers.len());
-        // We record filter layers upon "push", so nested filter layers get added after their
-        // parents. Subsequent sibling filter layers also get added after the previous layer they
-        // are composited into. Therefore, iterating in reverse order is enough to ensure that all
-        // dependencies have been rendered before they are invoked.
-        for id in self.recorder.filter_layers.iter().rev().copied() {
-            let RecordedLayerKind::Filter {
-                filter_data: filter_plan,
-                placement,
-            } = &self.recorder.layers[id as usize].kind
-            else {
-                unreachable!("filter_layers only contains filter layers");
-            };
-            let pixmap_bbox = placement.pixmap_bbox();
-            if pixmap_bbox.is_empty() {
-                continue;
-            }
-
-            let width = pixmap_bbox.width();
-            let height = pixmap_bbox.height();
-            // TODO: See https://github.com/linebender/vello/pull/1701#discussion_r3400709986, explore
-            // using pools for more resources.
-            let mut pixmap = Pixmap::new(width, height);
-            let params = FineRenderParams {
-                scene_size: (width, height),
-                target_offset: (0, 0),
-            };
-
-            self.bucket_and_rasterize::<S, F>(
-                simd,
-                &self.recorder.layers[id as usize].nodes,
-                pixmap_bbox,
-                &filter_ctx,
-                (&mut pixmap).into(),
-                params,
-                TargetInit::Clear(PremulColor::from_alpha_color(AlphaColor::TRANSPARENT)),
-                false,
-                encoded_paints,
-                image_resolver,
-            );
-
-            F::filter_layer(
-                &mut pixmap,
-                &filter_plan.filter,
-                filter_ctx.scratch(),
-                filter_plan.transform,
-            );
-
-            // Save the filtered pixmap to disk for debugging.
-            // #[cfg(all(debug_assertions, feature = "std", feature = "png"))]
-            // save_filtered_layer_debug(&pixmap, id);
-
-            filter_ctx.set_layer(id as usize, pixmap);
-        }
-
-        filter_ctx
     }
 }
 
@@ -511,25 +389,6 @@ impl Dispatcher for SingleThreadedDispatcher {
 
     fn root_transform(&self) -> Affine {
         self.viewport.root_transform()
-    }
-}
-
-/// Saves a filtered pixmap to disk for debugging purposes.
-/// Only available in debug builds with `std` and `png` features enabled.
-#[allow(
-    dead_code,
-    reason = "useful debug utility, can be enabled by uncommenting the call site"
-)]
-#[cfg(all(debug_assertions, feature = "std", feature = "png"))]
-fn save_filtered_layer_debug(pixmap: &Pixmap, layer_id: usize) {
-    use std::path::PathBuf;
-
-    let diffs_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vello_tests/diffs");
-    let _ = std::fs::create_dir_all(&diffs_path);
-    let filename = diffs_path.join(alloc::format!("filtered_layer_{layer_id}.png"));
-
-    if let Ok(png_data) = pixmap.clone().into_png() {
-        let _ = std::fs::write(&filename, &png_data);
     }
 }
 
