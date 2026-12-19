@@ -13,9 +13,8 @@
 //!
 //! @see <https://www.w3.org/TR/filter-effects-1/#feDropShadowElement>
 
-use super::FilterEffect;
 use super::gaussian_blur::apply_blur;
-use super::shift::offset_pixels;
+use super::{FilterEffect, MIN_PARALLEL_PIXELS, for_each_chunk};
 use crate::filter::context::ScratchBuffer;
 use vello_common::color::{AlphaColor, Srgb};
 use vello_common::filter::drop_shadow::DropShadow;
@@ -66,13 +65,8 @@ fn apply_drop_shadow(
     composite_original: bool,
     filter_scratch: &mut ScratchBuffer,
 ) {
-    // Clone pixmap to create shadow buffer
-    let mut shadow_pixmap = pixmap.clone();
+    let mut shadow_pixmap = shifted_shadow(pixmap, dx, dy);
 
-    // Step 1: Offset the shadow pixels
-    offset_pixels(&mut shadow_pixmap, dx, dy);
-
-    // Step 2: Blur the already-offset shadow
     if std_deviation > 0.0 {
         let parallel = filter_scratch.parallel;
         let scratch =
@@ -89,8 +83,39 @@ fn apply_drop_shadow(
         );
     }
 
-    // Step 3: Apply shadow color and optionally composite with original
-    write_colored_shadow(&shadow_pixmap, pixmap, color, composite_original);
+    write_colored_shadow(
+        &shadow_pixmap,
+        pixmap,
+        color,
+        composite_original,
+        filter_scratch.parallel,
+    );
+}
+
+/// The original remains available for compositing, so we can copy the overlap
+/// directly into its final position and leave exposed pixels transparent.
+fn shifted_shadow(src: &Pixmap, dx: f32, dy: f32) -> Pixmap {
+    let dx = dx.round() as i32;
+    let dy = dy.round() as i32;
+    if dx == 0 && dy == 0 {
+        return src.clone();
+    }
+
+    let mut dst = Pixmap::new(src.width(), src.height());
+    let stride = usize::from(src.width());
+    let width = stride.saturating_sub(dx.unsigned_abs() as usize);
+    let height = usize::from(src.height()).saturating_sub(dy.unsigned_abs() as usize);
+    if width == 0 || height == 0 {
+        return dst;
+    }
+    let src_start = (-dy).max(0) as usize * stride + (-dx).max(0) as usize;
+    let dst_start = dy.max(0) as usize * stride + dx.max(0) as usize;
+    for y in 0..height {
+        let from = src_start + y * stride;
+        let to = dst_start + y * stride;
+        dst.data_mut()[to..to + width].copy_from_slice(&src.data()[from..from + width]);
+    }
+    dst
 }
 
 /// Apply the shadow color and optionally composite with the original.
@@ -103,19 +128,25 @@ fn write_colored_shadow(
     dst: &mut Pixmap,
     color: AlphaColor<Srgb>,
     composite_original: bool,
+    parallel: bool,
 ) {
-    let width = dst.width();
-    let height = dst.height();
+    // Compositing has no neighboring samples. Spanning row boundaries also
+    // lets wide layers with very few rows use all available workers.
+    const CHUNK_SIZE: usize = 256;
+    let parallel = parallel && dst.data().len() >= MIN_PARALLEL_PIXELS;
 
     // Precompute shadow color components
     let shadow_r = (color.components[0] * 255.0).round() as u8;
     let shadow_g = (color.components[1] * 255.0).round() as u8;
     let shadow_b = (color.components[2] * 255.0).round() as u8;
 
-    for y in 0..height {
-        for x in 0..width {
-            // Sample alpha directly (shadow is already offset)
-            let alpha = shadow.sample(x, y).a;
+    for_each_chunk(dst.data_mut(), CHUNK_SIZE, parallel, |i, chunk| {
+        let start = i * CHUNK_SIZE;
+        for (pixel, mask) in chunk.iter_mut().zip(&shadow.data()[start..]) {
+            if composite_original && (pixel.a == 255 || mask.a == 0) {
+                continue;
+            }
+            let alpha = mask.a;
 
             // Apply shadow color to alpha
             let shadow_alpha = (u8_to_norm(alpha) * color.components[3]).min(1.0);
@@ -132,16 +163,13 @@ fn write_colored_shadow(
                 a: final_alpha,
             };
 
-            let result = if composite_original {
-                // Read original and composite: original over shadow
-                compose_src_over(dst.sample(x, y), colored_shadow)
+            *pixel = if composite_original && pixel.a != 0 {
+                compose_src_over(*pixel, colored_shadow)
             } else {
                 colored_shadow
             };
-
-            dst.set_pixel(x, y, result);
         }
-    }
+    });
 }
 
 /// Composite two pixels using Porter-Duff "source over" operator.
@@ -186,6 +214,64 @@ fn norm_to_u8(value: f32) -> u8 {
 mod tests {
     use super::*;
     use vello_common::color::Srgb;
+
+    #[test]
+    fn shifted_shadow_matches_in_place_offset() {
+        let mut src = Pixmap::new(37, 29);
+        for (i, pixel) in src.data_mut().iter_mut().enumerate() {
+            pixel.a = (i % 251) as u8;
+        }
+        for dx in [-37.0, -3.5, 0.0, 2.5, 37.0] {
+            for dy in [-29.0, -7.0, 0.0, 1.0, 29.0] {
+                let mut expected = src.clone();
+                crate::filter::shift::offset_pixels(&mut expected, dx, dy);
+                assert_eq!(shifted_shadow(&src, dx, dy).data(), expected.data());
+            }
+        }
+    }
+
+    #[cfg(feature = "multithreading")]
+    #[test]
+    fn parallel_shadow_matches_source_over_for_all_alpha_pairs() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let mut shadow = Pixmap::new(257, 257);
+        let mut input = shadow.clone();
+        for (i, (s, p)) in shadow
+            .data_mut()
+            .iter_mut()
+            .zip(input.data_mut())
+            .enumerate()
+        {
+            s.a = (i / 256) as u8;
+            p.a = (i % 256) as u8;
+            p.g = p.a / 2;
+        }
+        let color = AlphaColor::from_rgb8(23, 35, 64).with_alpha(0.52);
+        for composite in [true, false] {
+            let mut expected = input.clone();
+            let mut actual = input.clone();
+            for (pixel, mask) in expected.data_mut().iter_mut().zip(shadow.data()) {
+                let a = norm_to_u8(u8_to_norm(mask.a) * 0.52);
+                let channel = |c: u16| (c * u16::from(a) / 255) as u8;
+                let shade = PremulRgba8 {
+                    r: channel(23),
+                    g: channel(35),
+                    b: channel(64),
+                    a,
+                };
+                *pixel = if composite {
+                    compose_src_over(*pixel, shade)
+                } else {
+                    shade
+                };
+            }
+            pool.install(|| write_colored_shadow(&shadow, &mut actual, color, composite, true));
+            assert_eq!(actual.data(), expected.data());
+        }
+    }
 
     /// Test `u8_to_norm` conversion.
     #[test]
@@ -315,7 +401,7 @@ mod tests {
             cs: std::marker::PhantomData::<Srgb>,
         };
 
-        write_colored_shadow(&shadow_pixmap, &mut dst_pixmap, shadow_color, true);
+        write_colored_shadow(&shadow_pixmap, &mut dst_pixmap, shadow_color, true, false);
 
         // Shadow at (0,0) should be red
         let result = dst_pixmap.sample(0, 0);

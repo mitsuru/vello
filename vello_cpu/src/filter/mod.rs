@@ -113,6 +113,8 @@ pub(crate) fn filter_highp(
     }
 }
 
+const MIN_PARALLEL_PIXELS: usize = 1024;
+
 /// Only the logical rectangle is active after decimation. The reusable scratch
 /// pixmap may have a larger row stride than the layer being filtered.
 fn for_each_row(
@@ -127,21 +129,29 @@ fn for_each_row(
     }
     let stride = usize::from(dst.width());
     let pixels = &mut dst.data_mut()[..stride * usize::from(height)];
-    let row = |(y, pixels): (usize, &mut [PremulRgba8])| {
-        f(y as u16, &mut pixels[..usize::from(width)]);
-    };
-    // Use the reduced dimensions to avoid splitting tiny convolution passes.
+    let parallel = parallel && usize::from(width) * usize::from(height) >= MIN_PARALLEL_PIXELS;
+    for_each_chunk(pixels, stride, parallel, |y, row| {
+        f(y as u16, &mut row[..usize::from(width)]);
+    });
+}
+
+fn for_each_chunk(
+    pixels: &mut [PremulRgba8],
+    chunk_size: usize,
+    parallel: bool,
+    f: impl Fn(usize, &mut [PremulRgba8]) + Send + Sync,
+) {
+    let chunk = |(i, pixels): (usize, &mut [PremulRgba8])| f(i, pixels);
     #[cfg(feature = "multithreading")]
-    if parallel && u32::from(width) * u32::from(height) >= 1024 && rayon::current_num_threads() > 1
-    {
+    if parallel && rayon::current_num_threads() > 1 {
         use rayon::prelude::*;
         pixels
-            .par_chunks_exact_mut(stride)
+            .par_chunks_mut(chunk_size)
             .enumerate()
-            .for_each(row);
+            .for_each(chunk);
         return;
     }
     #[cfg(not(feature = "multithreading"))]
     let _ = parallel;
-    pixels.chunks_exact_mut(stride).enumerate().for_each(row);
+    pixels.chunks_mut(chunk_size).enumerate().for_each(chunk);
 }
