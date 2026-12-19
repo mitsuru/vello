@@ -2,31 +2,40 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use vello_common::pixmap::Pixmap;
 
-#[derive(Debug, Default)]
-pub(crate) struct FilterContext {
-    /// The rendered pixmaps for each filter layer.
-    layers: Vec<Option<Arc<Pixmap>>>,
+#[derive(Debug)]
+pub(crate) struct FilterContext<'a> {
+    first: usize,
+    layers: &'a mut [Option<Arc<Pixmap>>],
 }
 
-impl FilterContext {
-    pub(crate) fn new(num_layers: usize) -> Self {
-        Self {
-            layers: (0..num_layers).map(|_| None).collect(),
-        }
+impl<'a> FilterContext<'a> {
+    pub(crate) fn new(layers: &'a mut [Option<Arc<Pixmap>>]) -> Self {
+        Self { first: 0, layers }
+    }
+
+    #[cfg(feature = "multithreading")]
+    pub(crate) fn split_at(self, id: usize) -> (Self, Self) {
+        let (left, right) = self.layers.split_at_mut(id - self.first);
+        (
+            Self {
+                first: self.first,
+                layers: left,
+            },
+            Self {
+                first: id,
+                layers: right,
+            },
+        )
     }
 
     pub(crate) fn set_layer(&mut self, id: usize, pixmap: Pixmap) {
-        if id >= self.layers.len() {
-            self.layers.resize_with(id + 1, || None);
-        }
-        self.layers[id] = Some(Arc::new(pixmap));
+        self.layers[id - self.first] = Some(Arc::new(pixmap));
     }
 
     pub(crate) fn filter_layer(&self, id: usize) -> Option<Arc<Pixmap>> {
-        self.layers.get(id).and_then(Option::as_ref).cloned()
+        self.layers[id - self.first].clone()
     }
 }
 

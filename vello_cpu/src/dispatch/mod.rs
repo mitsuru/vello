@@ -124,7 +124,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
     let bucket_and_rasterize = |bucketer: &mut CommandBucketer,
                                 cmds: &[Node],
                                 viewport: RectU16,
-                                filter_ctx: &FilterContext,
+                                filter_ctx: &FilterContext<'_>,
                                 mut target: PixmapMut<'_>,
                                 params: FineRenderParams,
                                 target_init,
@@ -161,7 +161,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
     };
 
     let render_filter = |id: u32,
-                         filter_ctx: &FilterContext,
+                         filter_ctx: &mut FilterContext<'_>,
                          bucketer: &mut CommandBucketer,
                          scratch: &mut ScratchBuffer| {
         let RecordedLayerKind::Filter {
@@ -173,7 +173,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         };
         let pixmap_bbox = placement.pixmap_bbox();
         if pixmap_bbox.is_empty() {
-            return None;
+            return;
         }
 
         let width = pixmap_bbox.width();
@@ -208,34 +208,38 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         // #[cfg(all(debug_assertions, feature = "std", feature = "png"))]
         // save_filtered_layer_debug(&pixmap, id);
 
-        Some(pixmap)
+        filter_ctx.set_layer(id as usize, pixmap);
     };
 
-    let mut filter_ctx = if recorder.filter_layers.is_empty() {
-        FilterContext::default()
+    let mut slots = if recorder.filter_layers.is_empty() {
+        alloc::vec::Vec::new()
     } else {
-        FilterContext::new(recorder.layers.len())
+        alloc::vec![None; recorder.layers.len()]
     };
     let mut scratch = ScratchBuffer::new();
     scratch.parallel = PARALLEL;
-
     match PARALLEL {
         #[cfg(feature = "multithreading")]
         true if recorder.filter_layers.len() > 1 && rayon::current_num_threads() > 1 => {
-            render_filter_layers_parallel(
-                recorder,
-                &mut filter_ctx,
-                bucketer,
-                &mut scratch,
-                render_filter,
+            for_each_filter_group(
+                &recorder.filter_layers,
+                &recorder.layers,
+                recorder.max_layer_depth,
+                |group| {
+                    let mut ctx = FilterContext::new(&mut slots);
+                    if let &[id] = group {
+                        render_filter(id, &mut ctx, bucketer, &mut scratch);
+                    } else {
+                        render_filter_layers_parallel(group, ctx, render_filter);
+                    }
+                },
             );
         }
         _ => {
+            let mut ctx = FilterContext::new(&mut slots);
             // Filters are recorded on push, so children follow their parents.
             for &id in recorder.filter_layers.iter().rev() {
-                if let Some(pixmap) = render_filter(id, &filter_ctx, bucketer, &mut scratch) {
-                    filter_ctx.set_layer(id as usize, pixmap);
-                }
+                render_filter(id, &mut ctx, bucketer, &mut scratch);
             }
         }
     }
@@ -250,7 +254,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
         bucketer,
         &recorder.nodes,
         RectU16::new(0, 0, scene_width, scene_height),
-        &filter_ctx,
+        &FilterContext::new(&mut slots),
         target,
         params,
         target_init,
@@ -260,42 +264,32 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
 
 #[cfg(feature = "multithreading")]
 fn render_filter_layers_parallel(
-    recorder: &CommandRecorder<RecordedFill>,
-    ctx: &mut FilterContext,
-    bucketer: &mut CommandBucketer,
-    scratch: &mut ScratchBuffer,
-    render: impl Fn(u32, &FilterContext, &mut CommandBucketer, &mut ScratchBuffer) -> Option<Pixmap>
-    + Sync,
+    ids: &[u32],
+    ctx: FilterContext<'_>,
+    render: impl Fn(u32, &mut FilterContext<'_>, &mut CommandBucketer, &mut ScratchBuffer) + Sync + Send,
 ) {
     use rayon::prelude::*;
 
-    let mut results = alloc::vec::Vec::new();
-    for_each_filter_group(
-        &recorder.filter_layers,
-        &recorder.layers,
-        recorder.max_layer_depth,
-        |group| {
-            if let &[id] = group {
-                if let Some(pixmap) = render(id, ctx, bucketer, scratch) {
-                    ctx.set_layer(id as usize, pixmap);
-                }
-                return;
-            }
-            group
-                .par_iter()
-                .map_init(
-                    || {
-                        let mut scratch = ScratchBuffer::new();
-                        scratch.parallel = true;
-                        (CommandBucketer::from_wh(0, 0), scratch)
-                    },
-                    |(bucketer, scratch), &id| render(id, ctx, bucketer, scratch),
-                )
-                .collect_into_vec(&mut results);
-            for (&id, result) in group.iter().zip(results.drain(..)) {
-                if let Some(pixmap) = result {
-                    ctx.set_layer(id as usize, pixmap);
-                }
+    // IDs are assigned in preorder and grouping is stable. At a fixed depth,
+    // every descendant precedes the next ID in the group, even across regular
+    // layers. Splitting there keeps each output with all the inputs it reads.
+    rayon::iter::split((ids, ctx), |(ids, ctx)| {
+        if ids.len() <= 1 {
+            return ((ids, ctx), None);
+        }
+        let (left, right) = ids.split_at(ids.len() / 2);
+        let (a, b) = ctx.split_at(right[0] as usize);
+        ((left, a), Some((right, b)))
+    })
+    .for_each_init(
+        || {
+            let mut scratch = ScratchBuffer::new();
+            scratch.parallel = true;
+            (CommandBucketer::from_wh(0, 0), scratch)
+        },
+        |(bucketer, scratch), (ids, mut ctx)| {
+            for &id in ids {
+                render(id, &mut ctx, bucketer, scratch);
             }
         },
     );
@@ -422,7 +416,7 @@ mod tests {
                 Affine::IDENTITY,
             )
         };
-        for _ in 0..2 {
+        for _ in 0..8 {
             recorder.push_layer(props(), Some(filter()));
             recorder.push_layer(props(), None);
             recorder.push_layer(props(), Some(filter()));
@@ -438,22 +432,35 @@ mod tests {
             .build()
             .unwrap();
         pool.install(|| {
-            let mut bucketer = CommandBucketer::from_wh(32, 32);
-            let mut ctx = FilterContext::new(recorder.layers.len());
-            render_filter_layers_parallel(
-                &recorder,
-                &mut ctx,
-                &mut bucketer,
-                &mut ScratchBuffer::new(),
-                |id, ctx, _, _| {
-                    if id == 0 || id == 3 {
-                        assert!(ctx.filter_layer(2).is_some() && ctx.filter_layer(5).is_some());
-                    }
-                    assert!(ctx.filter_layer(id as usize).is_none());
-                    Some(Pixmap::new(1, 1))
+            let mut slots = alloc::vec![None; recorder.layers.len()];
+            for_each_filter_group(
+                &recorder.filter_layers,
+                &recorder.layers,
+                recorder.max_layer_depth,
+                |group| {
+                    render_filter_layers_parallel(
+                        group,
+                        FilterContext::new(&mut slots),
+                        |id, ctx, _, _| {
+                            if id % 3 == 0 {
+                                assert_eq!(
+                                    ctx.filter_layer(id as usize + 2).unwrap().width(),
+                                    id as u16 + 3
+                                );
+                            }
+                            assert!(ctx.filter_layer(id as usize).is_none());
+                            ctx.set_layer(id as usize, Pixmap::new(id as u16 + 1, 1));
+                        },
+                    );
                 },
             );
-            assert!(ctx.filter_layer(0).is_some() && ctx.filter_layer(3).is_some());
+            let ctx = FilterContext::new(&mut slots);
+            for id in 0..24 {
+                assert_eq!(
+                    ctx.filter_layer(id).map(|p| p.width()),
+                    (id % 3 != 1).then_some(id as u16 + 1)
+                );
+            }
         });
     }
 }

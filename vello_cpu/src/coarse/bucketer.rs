@@ -285,7 +285,7 @@ impl CommandBucketer {
         layers: &[RecordedLayer],
         strips: &[Strip],
         encoded_paints: &[EncodedPaint],
-        filter_ctx: &FilterContext,
+        filter_ctx: &FilterContext<'_>,
     ) {
         // When rendering filter layers, we always anchor them so that the top-left of the bounding
         // box lands at (0, 0), even if the bounding box's top-left is for example at (200, 200).
