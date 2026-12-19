@@ -442,6 +442,14 @@ impl<D: Drawable> CommandRecorder<D> {
     /// Push a draw command.
     #[inline]
     pub fn push_draw(&mut self, draw: D, strips: &[Strip]) {
+        let bbox = self.active_layer.and_then(|_| draw.bbox(strips));
+        self.push_draw_with_bbox(draw, bbox);
+    }
+
+    /// Record a draw whose strips are still owned by a worker.
+    /// Inside a layer, `bbox` must match [`Drawable::bbox`] for the draw's strips.
+    #[inline]
+    pub fn push_draw_with_bbox(&mut self, draw: D, bbox: Option<RectU16>) {
         if self.active_layer.is_none()
             && draw
                 .blend_mode()
@@ -450,7 +458,7 @@ impl<D: Drawable> CommandRecorder<D> {
             self.root_is_blend_target = true;
         }
 
-        self.record_bbox(|| draw.bbox(strips));
+        self.record_bbox(|| bbox);
         let draw_idx = self.draws.len() as u32;
         self.draws.push(draw);
 

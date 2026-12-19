@@ -107,7 +107,7 @@ impl SingleThreadedDispatcher {
         super::rasterize_scene::<S, F, false>(
             &self.recorder,
             &mut self.bucketer.borrow_mut(),
-            &self.strip_storage.strips,
+            core::slice::from_ref(&self.strip_storage),
             &[self.strip_storage.alphas.as_slice()],
             target,
             scene_width,

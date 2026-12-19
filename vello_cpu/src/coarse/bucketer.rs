@@ -20,6 +20,7 @@ use vello_common::paint::{ImageSource, IndexedPaint, PaintHandle};
 use vello_common::pixmap::Pixmap;
 use vello_common::record::{LayerClip, LayerProps, Node, RecordedLayer, RecordedLayerKind};
 use vello_common::strip::{Strip, visit_strip_fill_segments};
+use vello_common::strip_generator::StripStorage;
 use vello_common::tile::Tile;
 use vello_common::util::{Clear, RectExt, RetainVec, VecPool};
 
@@ -283,7 +284,7 @@ impl CommandBucketer {
         nodes: &[Node],
         draws: &[RecordedFill],
         layers: &[RecordedLayer],
-        strips: &[Strip],
+        strips: &[StripStorage],
         encoded_paints: &[EncodedPaint],
         filter_ctx: &FilterContext<'_>,
     ) {
@@ -315,7 +316,11 @@ impl CommandBucketer {
                     thread_idx: *thread_idx,
                     origin: self.viewport_origin(),
                 };
-                self.generate_fill(&strips[strip_range.clone()], &attrs, encoded_paints);
+                self.generate_fill(
+                    &strips[usize::from(*thread_idx)].strips[strip_range.clone()],
+                    &attrs,
+                    encoded_paints,
+                );
             }
 
             if let Some(id) = node.layer {
@@ -405,7 +410,7 @@ impl CommandBucketer {
         }
     }
 
-    pub(crate) fn pop_layer(&mut self, strips: &[Strip]) {
+    pub(crate) fn pop_layer(&mut self, strips: &[StripStorage]) {
         let mut layer = self.active_layers.pop().unwrap();
         let opacity = layer.opacity;
         let blend_mode = layer.blend_mode;
@@ -435,7 +440,7 @@ impl CommandBucketer {
 
             // Note: The clip strips themselves are still in viewport space, not in local space.
             // They will be converted to local space when calling `generate`.
-            let clip_strips = &strips[clip.strip_range];
+            let clip_strips = &strips[usize::from(clip.thread_idx)].strips[clip.strip_range];
 
             // We need to make sure that we only emit `LayerFill` commands for rows that actually
             // have been pushed into. If we don't have a destructive blend mode and only parts of
@@ -777,6 +782,7 @@ mod tests {
     use vello_common::peniko::{BlendMode, Compose, Mix};
     use vello_common::record::LayerProps;
     use vello_common::strip::Strip;
+    use vello_common::strip_generator::StripStorage;
     use vello_common::tile::Tile;
 
     fn color(alpha: AlphaColor<Srgb>) -> PremulColor {
@@ -1004,7 +1010,9 @@ mod tests {
             &fill_attrs(PaintHandle::Solid(color(RED))),
             &[],
         );
-        bucketer.pop_layer(&strips);
+        let mut storage = StripStorage::default();
+        storage.strips.extend(strips);
+        bucketer.pop_layer(&[storage]);
 
         let row = &bucketer.rows()[0];
         assert_eq!(

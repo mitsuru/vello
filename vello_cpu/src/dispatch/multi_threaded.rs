@@ -56,7 +56,6 @@ pub(crate) struct MultiThreadedDispatcher {
     bucketer: Mutex<CommandBucketer>,
     viewport: ViewportState,
     recorder: CommandRecorder<RecordedFill>,
-    strip_storage: StripStorage,
     /// The thread pool that is used for dispatching tasks.
     thread_pool: ThreadPool,
     allocation_group: AllocationGroup,
@@ -78,22 +77,9 @@ pub(crate) struct MultiThreadedDispatcher {
     /// Similarly to `task_sender`, this value is set to `None` initially, and will only be set once
     /// we actually call the `init` method after registering a task.
     recorded_command_receiver: Option<RecordedCommandReceiver>,
-    /// The storage for alpha values.
-    ///
-    /// Similarly to the single-threaded dispatcher, we want to be able to reuse the allocation holding
-    /// the alpha values across multiple runs of `reset`. However, we have the problem that during path
-    /// rendering, each thread needs to have its own allocation. We also need to be able to move
-    /// the allocation back and forth between the threads (during path rendering) and the main thread
-    /// (during fine rasterization). Because of this, we wrap it in this `MaybePresent` struct.
-    ///
-    /// During initialization, each thread will "take" the vector allocation out of its slot
-    /// (the vector has a length of `num_threads`, so each thread has a slot belonging to itself)
-    /// and will put it back to its slot after flushing. Then, during fine rasterization, we
-    /// take all slots out of the `MaybePresent` object so that we can easily access each buffer
-    /// when running the commands without having to go through the mutex. After fine rasterization,
-    /// the slots are put back into the `MaybePresent` object.
-    ///
-    alpha_storage: MaybePresent<Vec<Vec<u8>>>,
+    /// Each worker owns its slot until flush. Rasterization borrows all slots
+    /// together so that strip and alpha offsets stay local to the same worker.
+    storage: Arc<MaybePresent<Vec<StripStorage>>>,
     /// The task index that will be assigned to the next rendering task.
     ///
     /// Since we are rendering the paths on different threads, we need to make sure that they
@@ -115,7 +101,11 @@ impl MultiThreadedDispatcher {
             .num_threads(num_threads as usize)
             .build()
             .unwrap();
-        let alpha_storage = MaybePresent::new(vec![vec![]; usize::from(num_threads)]);
+        let storage = Arc::new(MaybePresent::new(
+            (0..num_threads)
+                .map(|_| StripStorage::new(GenerationMode::Append))
+                .collect(),
+        ));
         let workers = Arc::new(ThreadLocal::new());
 
         {
@@ -148,9 +138,8 @@ impl MultiThreadedDispatcher {
             recorder: CommandRecorder::new(width, height),
             task_sender: None,
             recorded_command_receiver: None,
-            strip_storage: StripStorage::new(GenerationMode::Append),
             level,
-            alpha_storage,
+            storage,
             num_threads,
             layer_stack: Vec::new(),
         }
@@ -188,7 +177,7 @@ impl MultiThreadedDispatcher {
         let (render_task_sender, render_task_receiver) = crossbeam_channel::unbounded();
         let (recorded_command_sender, recorded_command_receiver) = ordered_channel::unbounded();
         let workers = self.workers.clone();
-        let alpha_storage = self.alpha_storage.clone();
+        let storage = self.storage.clone();
 
         self.task_sender = Some(render_task_sender);
         self.recorded_command_receiver = Some(recorded_command_receiver);
@@ -201,26 +190,16 @@ impl MultiThreadedDispatcher {
             let mut worker = worker.borrow_mut();
             let thread_id = worker.thread_id();
 
-            // Take out the allocation for alphas and store it in the worker.
-            alpha_storage
-                .with_inner(|alphas| worker.init(std::mem::take(&mut alphas[thread_id as usize])));
+            storage.with_inner(|slots| worker.init(std::mem::take(&mut slots[thread_id as usize])));
 
             while let Ok(task) = render_task_receiver.recv() {
                 worker.run_render_task(task, &mut recorded_command_sender);
             }
 
-            // If we reach this point, it means the `task_sender` has been dropped by the main thread
-            // and no more tasks are available (since we flushed).
-            // So we are done, and just need to place the alphas of the worker thread back into the
-            // vector.
-
-            alpha_storage.with_inner(|alphas| {
-                alphas[thread_id as usize] = worker.finalize();
+            // Publish the buffers before closing the channel that flush waits on.
+            storage.with_inner(|slots| {
+                slots[thread_id as usize] = worker.finalize();
             });
-
-            // Then, we drop the `recorded_command_sender`. Once all worker threads have
-            // dropped their `recorded_command_sender`, the main thread knows that all workers are done
-            // and all alphas have been placed, so it's safe to proceed.
             drop(recorded_command_sender);
         });
     }
@@ -289,14 +268,6 @@ impl MultiThreadedDispatcher {
     // new recoded commands that will be generated).
     //
     // This is why we have the `abort_empty` flag.
-    fn append_strips(&mut self, strips: &[Strip]) -> Range<usize> {
-        // TODO: Maybe we shouldn't do this and just have each worker store their own
-        // strips.
-        let start = self.strip_storage.strips.len();
-        self.strip_storage.strips.extend_from_slice(strips);
-        start..self.strip_storage.strips.len()
-    }
-
     fn record_finished_commands(&mut self, abort_empty: bool) {
         loop {
             let receiver = self.recorded_command_receiver.as_mut().unwrap();
@@ -313,17 +284,12 @@ impl MultiThreadedDispatcher {
                         match cmd {
                             RecordedCommand::RenderPath {
                                 strips: strip_range,
+                                bbox,
                                 paint,
                                 blend_mode,
                                 thread_id,
                                 mask,
                             } => {
-                                let strip_range = self.append_strips(
-                                    &task.allocation_group.strips
-                                        [strip_range.start as usize..strip_range.end as usize],
-                                );
-                                let strips =
-                                    &self.strip_storage.strips[strip_range.start..strip_range.end];
                                 let draw = RecordedFill::new(
                                     thread_id,
                                     strip_range,
@@ -332,7 +298,7 @@ impl MultiThreadedDispatcher {
                                     mask,
                                 );
 
-                                self.recorder.push_draw(draw, strips);
+                                self.recorder.push_draw_with_bbox(draw, bbox);
                             }
                             RecordedCommand::PushLayer {
                                 filter_data,
@@ -343,16 +309,10 @@ impl MultiThreadedDispatcher {
                                 mask,
                                 opacity,
                             } => {
-                                let clip_path = clip_path.map(|strip_range| {
-                                    let strip_range = self.append_strips(
-                                        &task.allocation_group.strips
-                                            [strip_range.start as usize..strip_range.end as usize],
-                                    );
-                                    LayerClip {
-                                        strip_range,
-                                        thread_idx: thread_id,
-                                        bbox: clip_bbox.unwrap(),
-                                    }
+                                let clip_path = clip_path.map(|strip_range| LayerClip {
+                                    strip_range,
+                                    thread_idx: thread_id,
+                                    bbox: clip_bbox.unwrap(),
                                 });
 
                                 self.recorder.push_layer(
@@ -392,13 +352,16 @@ impl MultiThreadedDispatcher {
         image_resolver: &dyn ImageResolver,
     ) {
         let bucketer = &mut *self.bucketer.lock().unwrap();
-        let alpha_slots = self.alpha_storage.take();
-        let alpha_buffers = alpha_slots.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let slots = self.storage.take();
+        let alpha_buffers = slots
+            .iter()
+            .map(|slot| slot.alphas.as_slice())
+            .collect::<Vec<_>>();
         self.thread_pool.install(|| {
             super::rasterize_scene::<S, F, true>(
                 &self.recorder,
                 bucketer,
-                &self.strip_storage.strips,
+                &slots,
                 &alpha_buffers,
                 target,
                 scene_width,
@@ -433,7 +396,7 @@ impl MultiThreadedDispatcher {
             );
         });
 
-        self.alpha_storage.init(alpha_slots);
+        self.storage.init(slots);
     }
 }
 
@@ -456,6 +419,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         self.allocation_group.path.extend(path);
         let end = self.allocation_group.path.len() as u32;
         self.register_task(RenderTaskType::FillPath {
+            needs_bbox: self.has_layers(),
             path_range: start..end,
             transform,
             paint,
@@ -480,6 +444,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         self.allocation_group.path.extend(path);
         let end = self.allocation_group.path.len() as u32;
         self.register_task(RenderTaskType::StrokePath {
+            needs_bbox: self.has_layers(),
             path_range: start..end,
             transform,
             paint,
@@ -498,6 +463,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         mask: Option<OwnedMask>,
     ) {
         self.register_task(RenderTaskType::FillRect {
+            needs_bbox: self.has_layers(),
             rect: *rect,
             paint,
             blend_mode,
@@ -559,16 +525,15 @@ impl Dispatcher for MultiThreadedDispatcher {
         // Bucketer will be reset lazily during rasterization with the active viewport.
         self.viewport.reset(width, height);
         self.recorder.reset(width, height);
-        self.strip_storage.clear();
         self.allocation_group.clear();
         self.batch_cost = 0.0;
         self.task_idx = 0;
         self.layer_stack.clear();
         self.task_sender = None;
         self.recorded_command_receiver = None;
-        self.alpha_storage.with_inner(|alphas| {
-            for alpha in alphas {
-                alpha.clear();
+        self.storage.with_inner(|slots| {
+            for slot in slots {
+                slot.clear();
             }
         });
 
@@ -755,9 +720,6 @@ struct Allocations {
     /// The path store of a batch. It will be filled by the main thread as new commands come in
     /// and be used by the worker thread to generate the strips of a path.
     paths: AllocationManager<PathEl>,
-    /// Stores allocations that are used by the worker thread to produce strips. They will be
-    /// sent back to the main thread which then records the corresponding commands.
-    strips: AllocationManager<Strip>,
     /// The commands produced by a worker thread, which will be recorded by the main thread.
     recorded_commands: AllocationManager<RecordedCommand>,
 }
@@ -769,21 +731,18 @@ impl Allocations {
     fn get(&mut self) -> AllocationGroup {
         let render_tasks = self.render_tasks.get();
         let path = self.paths.get();
-        let strips = self.strips.get();
         let recorded_commands = self.recorded_commands.get();
 
         AllocationGroup {
             path,
             render_tasks,
             recorded_commands,
-            strips,
         }
     }
 
     fn put(&mut self, allocation: AllocationGroup) {
         self.render_tasks.put(allocation.render_tasks);
         self.paths.put(allocation.path);
-        self.strips.put(allocation.strips);
         self.recorded_commands.put(allocation.recorded_commands);
     }
 }
@@ -792,7 +751,6 @@ impl Allocations {
 pub(crate) struct AllocationGroup {
     pub(crate) path: Vec<PathEl>,
     pub(crate) render_tasks: Vec<RenderTaskType>,
-    pub(crate) strips: Vec<Strip>,
     pub(crate) recorded_commands: Vec<RecordedCommand>,
 }
 
@@ -800,7 +758,6 @@ impl AllocationGroup {
     fn clear(&mut self) {
         self.path.clear();
         self.render_tasks.clear();
-        self.strips.clear();
         self.recorded_commands.clear();
     }
 }
@@ -816,12 +773,14 @@ pub(crate) struct RenderTask {
 #[derive(Debug, Clone)]
 pub(crate) enum RenderTaskType {
     FillRect {
+        needs_bbox: bool,
         rect: Rect,
         paint: PaintHandle,
         blend_mode: BlendMode,
         mask: Option<OwnedMask>,
     },
     FillPath {
+        needs_bbox: bool,
         path_range: Range<u32>,
         transform: Affine,
         paint: PaintHandle,
@@ -831,6 +790,7 @@ pub(crate) enum RenderTaskType {
         mask: Option<OwnedMask>,
     },
     StrokePath {
+        needs_bbox: bool,
         path_range: Range<u32>,
         transform: Affine,
         paint: PaintHandle,
@@ -859,7 +819,8 @@ pub(crate) struct RecordedCommandTask {
 pub(crate) enum RecordedCommand {
     RenderPath {
         thread_id: u8,
-        strips: Range<u32>,
+        strips: Range<usize>,
+        bbox: Option<RectU16>,
         blend_mode: BlendMode,
         paint: PaintHandle,
         mask: Option<OwnedMask>,
@@ -867,7 +828,7 @@ pub(crate) enum RecordedCommand {
     PushLayer {
         filter_data: Option<Box<FilterData>>,
         thread_id: u8,
-        clip_path: Option<Range<u32>>,
+        clip_path: Option<Range<usize>>,
         clip_bbox: Option<RectU16>,
         blend_mode: BlendMode,
         mask: Option<OwnedMask>,
@@ -878,17 +839,16 @@ pub(crate) enum RecordedCommand {
 
 /// An object that might hold a certain value (behind a mutex), and panics if we attempt
 /// to access it when it's not initialized.
-#[derive(Clone)]
 pub(crate) struct MaybePresent<T: Default> {
-    present: Arc<AtomicBool>,
-    value: Arc<Mutex<T>>,
+    present: AtomicBool,
+    value: Mutex<T>,
 }
 
 impl<T: Default> MaybePresent<T> {
     pub(crate) fn new(val: T) -> Self {
         Self {
-            present: Arc::new(AtomicBool::new(true)),
-            value: Arc::new(Mutex::new(val)),
+            present: AtomicBool::new(true),
+            value: Mutex::new(val),
         }
     }
 
@@ -930,6 +890,37 @@ mod tests {
     use crate::peniko::{BlendMode, Fill};
     use vello_common::paint::{PaintHandle, PremulColor};
 
+    #[test]
+    fn worker_strip_ranges_survive_multiple_batches_until_reset() {
+        let mut dispatcher = MultiThreadedDispatcher::new(100, 100, 1, Level::new());
+        for x in [10.0, 50.0] {
+            dispatcher.fill_rect_fast(
+                &Rect::new(x, 10.0, x + 20.0, 40.0),
+                PaintHandle::Solid(PremulColor::from_alpha_color(BLUE)),
+                BlendMode::default(),
+                None,
+            );
+            dispatcher.flush_tasks();
+        }
+        dispatcher.flush();
+        let draws = &dispatcher.recorder.draws;
+        assert_eq!(draws.len(), 2);
+        assert_eq!(draws[0].strip_range.end, draws[1].strip_range.start);
+        dispatcher.storage.with_inner(|slots| {
+            let strips = &slots[0].strips;
+            assert_eq!(draws[1].strip_range.end, strips.len());
+            assert_ne!(
+                strips[draws[0].strip_range.clone()],
+                strips[draws[1].strip_range.clone()]
+            );
+        });
+        dispatcher.reset(100, 100);
+        dispatcher.storage.with_inner(|slots| {
+            assert!(slots[0].strips.is_empty());
+            assert!(slots[0].alphas.is_empty());
+        });
+    }
+
     /// Ensure we don't cause a memory leak.
     #[test]
     fn allocations() {
@@ -948,7 +939,6 @@ mod tests {
         }
 
         assert_eq!(dispatcher.allocations.paths.entries.len(), 1);
-        assert_eq!(dispatcher.allocations.strips.entries.len(), 1);
         assert_eq!(dispatcher.allocations.render_tasks.entries.len(), 1);
         assert_eq!(dispatcher.allocations.recorded_commands.entries.len(), 1);
     }

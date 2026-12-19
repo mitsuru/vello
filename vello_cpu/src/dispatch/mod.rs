@@ -24,7 +24,7 @@ use vello_common::mask::OwnedMask;
 use vello_common::paint::{ImageResolver, PaintHandle, PremulColor};
 use vello_common::pixmap::{Pixmap, PixmapMut};
 use vello_common::record::{CommandRecorder, Node, RecordedLayerKind};
-use vello_common::strip::Strip;
+use vello_common::strip_generator::StripStorage;
 
 pub(crate) trait Dispatcher: Debug + Send {
     fn has_layers(&self) -> bool;
@@ -105,7 +105,7 @@ pub(crate) trait Dispatcher: Debug + Send {
 fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
     recorder: &CommandRecorder<RecordedFill>,
     bucketer: &mut CommandBucketer,
-    strips: &[Strip],
+    strips: &[StripStorage],
     alpha_buffers: &[&[u8]],
     target: PixmapMut<'_>,
     scene_width: u16,
