@@ -102,7 +102,7 @@ pub(crate) trait Dispatcher: Debug + Send {
     }
 }
 
-fn rasterize_scene<S: Simd, F: FineKernel<S>>(
+fn rasterize_scene<S: Simd, F: FineKernel<S>, const PARALLEL: bool>(
     recorder: &CommandRecorder<RecordedFill>,
     bucketer: &mut CommandBucketer,
     strips: &[Strip],
@@ -165,6 +165,7 @@ fn rasterize_scene<S: Simd, F: FineKernel<S>>(
     } else {
         FilterContext::new(recorder.layers.len())
     };
+    filter_ctx.scratch().parallel = PARALLEL;
     // We record filter layers upon "push", so nested filter layers get added after their
     // parents. Subsequent sibling filter layers also get added after the previous layer they
     // are composited into. Therefore, iterating in reverse order is enough to ensure that all

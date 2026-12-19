@@ -74,6 +74,7 @@ fn apply_drop_shadow(
 
     // Step 2: Blur the already-offset shadow
     if std_deviation > 0.0 {
+        let parallel = filter_scratch.parallel;
         let scratch =
             filter_scratch.get_scratch_buffer(shadow_pixmap.width(), shadow_pixmap.height());
         apply_blur(
@@ -84,6 +85,7 @@ fn apply_drop_shadow(
             kernel,
             kernel,
             edge_mode,
+            parallel,
         );
     }
 

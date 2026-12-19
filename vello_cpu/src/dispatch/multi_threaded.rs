@@ -391,23 +391,23 @@ impl MultiThreadedDispatcher {
         encoded_paints: &[EncodedPaint],
         image_resolver: &dyn ImageResolver,
     ) {
-        let mut bucketer = self.bucketer.lock().unwrap();
+        let bucketer = &mut *self.bucketer.lock().unwrap();
         let alpha_slots = self.alpha_storage.take();
         let alpha_buffers = alpha_slots.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        super::rasterize_scene::<S, F>(
-            &self.recorder,
-            &mut bucketer,
-            &self.strip_storage.strips,
-            &alpha_buffers,
-            target,
-            scene_width,
-            scene_height,
-            settings,
-            encoded_paints,
-            image_resolver,
-            |bucketer, resources, regions, target_init, root_is_blend_target| {
-                let fines = ThreadLocal::new();
-                self.thread_pool.install(|| {
+        self.thread_pool.install(|| {
+            super::rasterize_scene::<S, F, true>(
+                &self.recorder,
+                bucketer,
+                &self.strip_storage.strips,
+                &alpha_buffers,
+                target,
+                scene_width,
+                scene_height,
+                settings,
+                encoded_paints,
+                image_resolver,
+                |bucketer, resources, regions, target_init, root_is_blend_target| {
+                    let fines = ThreadLocal::new();
                     regions.update_par(|region| {
                         let mut fine = fines
                             .get_or(|| {
@@ -429,9 +429,9 @@ impl MultiThreadedDispatcher {
                             root_is_blend_target,
                         );
                     });
-                });
-            },
-        );
+                },
+            );
+        });
 
         self.alpha_storage.init(alpha_slots);
     }

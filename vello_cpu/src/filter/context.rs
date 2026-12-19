@@ -38,6 +38,8 @@ impl FilterContext {
 
 #[derive(Debug, Default)]
 pub(crate) struct ScratchBuffer {
+    /// Only enabled inside the multi-threaded dispatcher's Rayon pool.
+    pub(crate) parallel: bool,
     scratch_buffer: Option<Pixmap>,
 }
 

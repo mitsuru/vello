@@ -35,6 +35,7 @@ impl FilterEffect for GaussianBlur {
             return;
         }
 
+        let parallel = filter_scratch.parallel;
         let scratch = filter_scratch.get_scratch_buffer(pixmap.width(), pixmap.height());
         apply_blur(
             pixmap,
@@ -44,6 +45,7 @@ impl FilterEffect for GaussianBlur {
             self.kernel_x(),
             self.kernel_y(),
             self.edge_mode,
+            parallel,
         );
     }
 
@@ -70,6 +72,7 @@ pub(crate) fn apply_blur(
     kernel_x: &[f32],
     kernel_y: &[f32],
     edge_mode: EdgeMode,
+    parallel: bool,
 ) {
     let levels = decimation_levels(n_decimations_x, n_decimations_y);
     let width = pixmap.width();
@@ -87,7 +90,9 @@ pub(crate) fn apply_blur(
 
     // Apply the reduced blur at the coarsest resolution
     let (w, h) = sizer.current();
-    convolve(pixmap, scratch, w, h, kernel_x, kernel_y, edge_mode);
+    convolve(
+        pixmap, scratch, w, h, kernel_x, kernel_y, edge_mode, parallel,
+    );
 
     // Upsample back to original resolution, undoing the levels coarsest first
     for axes in levels.rev() {
@@ -117,21 +122,19 @@ pub(crate) fn convolve(
     kernel_x: &[f32],
     kernel_y: &[f32],
     edge_mode: EdgeMode,
+    parallel: bool,
 ) {
-    let radius_x = (kernel_x.len() / 2) as u8;
-    let radius_y = (kernel_y.len() / 2) as u8;
-
     match (kernel_x.len() > 1, kernel_y.len() > 1) {
         (true, true) => {
-            convolve_x(src, scratch, width, height, kernel_x, radius_x, edge_mode);
-            convolve_y(scratch, src, width, height, kernel_y, radius_y, edge_mode);
+            convolve_x(src, scratch, width, height, kernel_x, parallel, edge_mode);
+            convolve_y(scratch, src, width, height, kernel_y, parallel, edge_mode);
         }
         (true, false) => {
-            convolve_x(src, scratch, width, height, kernel_x, radius_x, edge_mode);
+            convolve_x(src, scratch, width, height, kernel_x, parallel, edge_mode);
             copy_region(scratch, src, width, height);
         }
         (false, true) => {
-            convolve_y(src, scratch, width, height, kernel_y, radius_y, edge_mode);
+            convolve_y(src, scratch, width, height, kernel_y, parallel, edge_mode);
             copy_region(scratch, src, width, height);
         }
         (false, false) => {}
@@ -194,6 +197,39 @@ fn upscale_axes(
     }
 }
 
+/// Only the logical rectangle is active after decimation. The reusable scratch
+/// pixmap may have a larger row stride than the layer being filtered.
+fn for_each_row(
+    dst: &mut Pixmap,
+    width: u16,
+    height: u16,
+    parallel: bool,
+    f: impl Fn(u16, &mut [PremulRgba8]) + Send + Sync,
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let stride = usize::from(dst.width());
+    let pixels = &mut dst.data_mut()[..stride * usize::from(height)];
+    let row = |(y, pixels): (usize, &mut [PremulRgba8])| {
+        f(y as u16, &mut pixels[..usize::from(width)]);
+    };
+    // Use the reduced dimensions to avoid splitting tiny convolution passes.
+    #[cfg(feature = "multithreading")]
+    if parallel && u32::from(width) * u32::from(height) >= 1024 && rayon::current_num_threads() > 1
+    {
+        use rayon::prelude::*;
+        pixels
+            .par_chunks_exact_mut(stride)
+            .enumerate()
+            .for_each(row);
+        return;
+    }
+    #[cfg(not(feature = "multithreading"))]
+    let _ = parallel;
+    pixels.chunks_exact_mut(stride).enumerate().for_each(row);
+}
+
 /// Apply horizontal blur pass (1D convolution along x-axis).
 ///
 /// For each output pixel, computes a weighted sum of horizontally neighboring pixels
@@ -205,11 +241,12 @@ pub(crate) fn convolve_x(
     src_width: u16,
     src_height: u16,
     kernel: &[f32],
-    radius: u8,
+    parallel: bool,
     edge_mode: EdgeMode,
 ) {
-    for y in 0..src_height {
-        for x in 0..src_width {
+    let radius = (kernel.len() / 2) as u8;
+    for_each_row(dst, src_width, src_height, parallel, |y, row| {
+        for (x, pixel) in (0..src_width).zip(row) {
             let mut rgba = [0.0_f32; 4];
 
             // Sum contributions from all kernel positions: output = Σ(weight[j] × pixel[x+j-radius])
@@ -229,18 +266,14 @@ pub(crate) fn convolve_x(
             }
 
             // Convert back to u8 with rounding
-            dst.set_pixel(
-                x,
-                y,
-                PremulRgba8 {
-                    r: rgba[0].round() as u8,
-                    g: rgba[1].round() as u8,
-                    b: rgba[2].round() as u8,
-                    a: rgba[3].round() as u8,
-                },
-            );
+            *pixel = PremulRgba8 {
+                r: rgba[0].round() as u8,
+                g: rgba[1].round() as u8,
+                b: rgba[2].round() as u8,
+                a: rgba[3].round() as u8,
+            };
         }
-    }
+    });
 }
 
 /// Apply vertical blur pass (1D convolution along y-axis).
@@ -254,11 +287,12 @@ pub(crate) fn convolve_y(
     src_width: u16,
     src_height: u16,
     kernel: &[f32],
-    radius: u8,
+    parallel: bool,
     edge_mode: EdgeMode,
 ) {
-    for y in 0..src_height {
-        for x in 0..src_width {
+    let radius = (kernel.len() / 2) as u8;
+    for_each_row(dst, src_width, src_height, parallel, |y, row| {
+        for (x, pixel) in (0..src_width).zip(row) {
             let mut rgba = [0.0_f32; 4];
 
             // Sum contributions from all kernel positions: output = Σ(weight[j] × pixel[y+j-radius])
@@ -278,18 +312,14 @@ pub(crate) fn convolve_y(
             }
 
             // Convert back to u8 with rounding
-            dst.set_pixel(
-                x,
-                y,
-                PremulRgba8 {
-                    r: rgba[0].round() as u8,
-                    g: rgba[1].round() as u8,
-                    b: rgba[2].round() as u8,
-                    a: rgba[3].round() as u8,
-                },
-            );
+            *pixel = PremulRgba8 {
+                r: rgba[0].round() as u8,
+                g: rgba[1].round() as u8,
+                b: rgba[2].round() as u8,
+                a: rgba[3].round() as u8,
+            };
         }
-    }
+    });
 }
 
 /// Downsample image by 2x using separable \[1,3,3,1\]/8 binomial filter.
@@ -823,6 +853,7 @@ mod tests {
                 kernel,
                 kernel,
                 EdgeMode::None,
+                false,
             );
         });
 
@@ -859,6 +890,7 @@ mod tests {
                 blur.kernel_x(),
                 blur.kernel_y(),
                 EdgeMode::None,
+                false,
             );
 
             for y in 0..32 {
@@ -910,6 +942,7 @@ mod tests {
             blur_x.kernel_x(),
             blur_x.kernel_y(),
             EdgeMode::None,
+            false,
         );
         let blur_y = GaussianBlur::new(0.0, 4.0, EdgeMode::None);
         apply_blur(
@@ -920,6 +953,7 @@ mod tests {
             blur_y.kernel_x(),
             blur_y.kernel_y(),
             EdgeMode::None,
+            false,
         );
 
         for y in 0..24 {
@@ -969,6 +1003,32 @@ mod tests {
         assert_eq!(new_height, 6);
     }
 
+    #[cfg(feature = "multithreading")]
+    #[test]
+    fn parallel_blur_matches_serial_with_oversized_scratch() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let mut input = Pixmap::new(256, 156);
+        for (i, pixel) in input.data_mut().iter_mut().enumerate() {
+            pixel.a = (i % 251) as u8;
+        }
+        let mut scratch = ScratchBuffer::new();
+        scratch.get_scratch_buffer(311, 193);
+        for mode in [EdgeMode::None, EdgeMode::Duplicate, EdgeMode::Wrap] {
+            for (x, y) in [(1.5, 0.0), (0.0, 1.5), (2.0, 2.0), (4.0, 2.0)] {
+                let blur = GaussianBlur::new(x, y, mode);
+                let mut expected = input.clone();
+                blur.execute_lowp(&mut expected, &mut ScratchBuffer::new());
+                let mut actual = input.clone();
+                scratch.parallel = true;
+                pool.install(|| blur.execute_lowp(&mut actual, &mut scratch));
+                assert_eq!(actual.data(), expected.data());
+            }
+        }
+    }
+
     /// Test that horizontal convolution preserves uniform colors.
     #[test]
     fn test_convolve_x_uniform() {
@@ -989,7 +1049,7 @@ mod tests {
             5,
             3,
             &kernel[..usize::from(kernel_size)],
-            kernel_size / 2,
+            false,
             EdgeMode::Duplicate,
         );
 
@@ -1030,7 +1090,7 @@ mod tests {
             3,
             5,
             &kernel[..usize::from(kernel_size)],
-            kernel_size / 2,
+            false,
             EdgeMode::Duplicate,
         );
 
@@ -1068,7 +1128,7 @@ mod tests {
         );
 
         let kernel = [1.0]; // Identity kernel
-        convolve_x(&src, &mut dst, 3, 3, &kernel, 0, EdgeMode::None);
+        convolve_x(&src, &mut dst, 3, 3, &kernel, false, EdgeMode::None);
 
         // Should be unchanged
         assert_eq!(dst.sample(1, 1), src.sample(1, 1));

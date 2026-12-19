@@ -104,7 +104,7 @@ impl SingleThreadedDispatcher {
         encoded_paints: &[EncodedPaint],
         image_resolver: &dyn ImageResolver,
     ) {
-        super::rasterize_scene::<S, F>(
+        super::rasterize_scene::<S, F, false>(
             &self.recorder,
             &mut self.bucketer.borrow_mut(),
             &self.strip_storage.strips,
