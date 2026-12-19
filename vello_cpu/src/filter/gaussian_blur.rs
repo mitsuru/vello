@@ -18,7 +18,7 @@
 //! - Torralba & Freeman, "Foundations of Computer Vision" (MIT Press), Section 2.2:
 //!   <https://visionbook.mit.edu/blurring_2.html#properties-of-the-continuous-gaussian>
 
-use super::FilterEffect;
+use super::{FilterEffect, for_each_row};
 use crate::filter::context::ScratchBuffer;
 use vello_common::filter::gaussian_blur::{
     DecimationAxes, DecimationSizer, GaussianBlur, decimation_levels,
@@ -195,39 +195,6 @@ fn upscale_axes(
             (src_width, src_height * 2)
         }
     }
-}
-
-/// Only the logical rectangle is active after decimation. The reusable scratch
-/// pixmap may have a larger row stride than the layer being filtered.
-fn for_each_row(
-    dst: &mut Pixmap,
-    width: u16,
-    height: u16,
-    parallel: bool,
-    f: impl Fn(u16, &mut [PremulRgba8]) + Send + Sync,
-) {
-    if width == 0 || height == 0 {
-        return;
-    }
-    let stride = usize::from(dst.width());
-    let pixels = &mut dst.data_mut()[..stride * usize::from(height)];
-    let row = |(y, pixels): (usize, &mut [PremulRgba8])| {
-        f(y as u16, &mut pixels[..usize::from(width)]);
-    };
-    // Use the reduced dimensions to avoid splitting tiny convolution passes.
-    #[cfg(feature = "multithreading")]
-    if parallel && u32::from(width) * u32::from(height) >= 1024 && rayon::current_num_threads() > 1
-    {
-        use rayon::prelude::*;
-        pixels
-            .par_chunks_exact_mut(stride)
-            .enumerate()
-            .for_each(row);
-        return;
-    }
-    #[cfg(not(feature = "multithreading"))]
-    let _ = parallel;
-    pixels.chunks_exact_mut(stride).enumerate().for_each(row);
 }
 
 /// Apply horizontal blur pass (1D convolution along x-axis).
